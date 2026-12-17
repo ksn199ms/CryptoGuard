@@ -622,6 +622,7 @@ def _render_executive_html(report: dict[str, Any]) -> str:
         f"<tr><td>{esc(s['step'])}</td><td><code>{esc(s['status'])}</code></td><td>{esc(s['reason'])}</td></tr>"
         for s in report.get("review_steps", [])
     )
+    empty_risk_row = '<tr><td colspan="5">No elevated business risks recorded.</td></tr>'
     html_doc = (
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
@@ -646,7 +647,7 @@ def _render_executive_html(report: dict[str, Any]) -> str:
         f"<h2>Executive Overview</h2><p>{esc(report['executive_summary'])}</p>\n"
         "<h2>Top Business Priorities</h2>\n"
         "<table><thead><tr><th>Rank</th><th>Weakness Category</th><th>Severity</th><th>Business Priority</th><th>Strategic Action</th></tr></thead>"
-        f"<tbody>{risk_rows or '<tr><td colspan=\"5\">No elevated business risks recorded.</td></tr>'}</tbody></table>\n"
+        f"<tbody>{risk_rows or empty_risk_row}</tbody></table>\n"
         f"<h2>Post-Quantum Readiness</h2><p>{esc(pqc['overall_statement'])}</p>\n"
         "<h2>Assessment Governance &amp; Review Steps</h2>\n"
         f"<table><thead><tr><th>Workflow Stage</th><th>Status</th><th>Details</th></tr></thead><tbody>{step_rows}</tbody></table>\n"
