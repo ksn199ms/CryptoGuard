@@ -535,6 +535,7 @@ def render_html_report(report: dict[str, Any]) -> str:
         "</tr>"
         for c in report["cryptographic_inventory_summary"].get("components", [])[:100]
     )
+    empty_inv_row = '<tr><td colspan="6">No inventory items recorded.</td></tr>'
 
     html_doc = (
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
@@ -570,7 +571,7 @@ def render_html_report(report: dict[str, Any]) -> str:
         f"<tbody>{risk_rows}</tbody></table>\n"
         "<h2>Cryptographic Usage Inventory</h2>\n"
         "<table><thead><tr><th>File</th><th>Line</th><th>Language</th><th>Algorithm</th><th>Library/API</th><th>Status</th></tr></thead>"
-        f"<tbody>{inv_rows or '<tr><td colspan=\"6\">No inventory items recorded.</td></tr>'}</tbody></table>\n"
+        f"<tbody>{inv_rows or empty_inv_row}</tbody></table>\n"
         f"<h2>PQC Readiness</h2><p>{esc(report['pqc_readiness_assessment']['overall_statement'])}</p>\n"
         "<h2>Coverage Limitations &amp; Errors</h2><ul>"
         + "".join(f"<li>{esc(x)}</li>" for x in (report["coverage_limitations"] + report.get("errors", [])))
