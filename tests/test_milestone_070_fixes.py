@@ -179,6 +179,15 @@ class TestMilestone070Fixes(unittest.TestCase):
         self.assertEqual(r_bad["status"], "invalid")
 
     def test_h7_redos_resistance_and_large_input_scaling(self) -> None:
+        # Coverage instrumentation (CTracer / sys.monitoring) adds ~10-20x tracing overhead on 170k-line loops.
+        coverage_active = (
+            (sys.gettrace() is not None)
+            or ("coverage" in sys.modules)
+            or (hasattr(sys, "monitoring") and sys.monitoring.get_tool(sys.monitoring.COVERAGE_ID) is not None)
+        )
+        torture_budget = 15.0 if coverage_active else 1.5
+        scan_budget = 180.0 if coverage_active else 15.0
+
         # 1. Adversarial backtracking torture inputs (escaped PEM, multi-@ URL, long session() call)
         torture_lines = [
             "-----BEGIN RSA PRIVATE KEY-----" + ("\\n" * 4000) + "unterminated",
@@ -191,7 +200,7 @@ class TestMilestone070Fixes(unittest.TestCase):
             redact_sensitive_output.redact_text(sample)
             evidence_masker.mask_source_evidence(sample)
         elapsed_torture = time.monotonic() - t0
-        self.assertLess(elapsed_torture, 1.5, f"Regex redaction/masking too slow on torture input: {elapsed_torture:.2f}s")
+        self.assertLess(elapsed_torture, torture_budget, f"Regex redaction/masking too slow on torture input: {elapsed_torture:.2f}s")
 
         # 2. Multi-size source file benchmark (32KB -> 512KB -> 1MB single-line + multiline) completes quickly
         with tempfile.TemporaryDirectory() as tmp:
@@ -203,7 +212,7 @@ class TestMilestone070Fixes(unittest.TestCase):
             t1 = time.monotonic()
             res = scanner_engine.scan_target(root, assessment_id="h7-perf")
             elapsed_scan = time.monotonic() - t1
-            self.assertLess(elapsed_scan, 15.0, f"Large-input scan exceeded linear performance budget: {elapsed_scan:.2f}s")
+            self.assertLess(elapsed_scan, scan_budget, f"Large-input scan exceeded linear performance budget: {elapsed_scan:.2f}s")
             # Truncated minified line must never claim completed_clean
             self.assertEqual(res["scan_status"], "partial")
             self.assertTrue(res["parser_warnings"])

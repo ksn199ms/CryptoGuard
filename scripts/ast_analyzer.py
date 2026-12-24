@@ -778,12 +778,29 @@ def strip_comments_with_diagnostics(source: str, language: str) -> tuple[str, li
 
         try:
             py_tree = ast.parse(source)
-            for node in ast.walk(py_tree):
-                if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-                    s_ln = getattr(node, "lineno", 0)
-                    e_ln = getattr(node, "end_lineno", 0)
-                    for r in range(max(1, s_ln), min(len(lines_buf), e_ln) + 1):
-                        lines_buf[r - 1] = [" " for _ in lines_buf[r - 1]]
+            # Standalone docstrings/string-Expr nodes only live in statement suites, never inside expressions.
+            suite_stack: list[list[ast.stmt]] = [list(getattr(py_tree, "body", ()) or ())]
+            while suite_stack:
+                stmts = suite_stack.pop()
+                for node in stmts:
+                    if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                        s_ln = getattr(node, "lineno", 0)
+                        e_ln = getattr(node, "end_lineno", 0)
+                        for r in range(max(1, s_ln), min(len(lines_buf), e_ln) + 1):
+                            lines_buf[r - 1] = [" " for _ in lines_buf[r - 1]]
+                        continue
+                    for attr in ("body", "orelse", "finalbody"):
+                        sub = getattr(node, attr, None)
+                        if sub:
+                            suite_stack.append(sub)
+                    for h in getattr(node, "handlers", None) or ():
+                        h_body = getattr(h, "body", None)
+                        if h_body:
+                            suite_stack.append(h_body)
+                    for mc in getattr(node, "cases", None) or ():
+                        mc_body = getattr(mc, "body", None)
+                        if mc_body:
+                            suite_stack.append(mc_body)
         except SyntaxError as exc:
             malformed = True
             warnings.append(
