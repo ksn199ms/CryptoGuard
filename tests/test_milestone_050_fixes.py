@@ -224,49 +224,60 @@ class TestMilestone050Fixes(unittest.TestCase):
             scope_path = Path(tmp) / "scope.json"
             scope_path.write_text(json.dumps(scope), encoding="utf-8")
 
-            # 1. Weak negotiated cipher -> finding + CLI exit 1
-            with mock.patch.object(
-                tls_scanner,
-                "_probe_tls_version",
-                side_effect=[
-                    {"connected": True, "negotiated_version": "TLSv1.3", "cipher_name": "TLS_AES_256_GCM_SHA384", "error_type": None, "error_message": None},
-                    {"connected": True, "negotiated_version": "TLSv1.2", "cipher_name": "RC4-MD5", "error_type": None, "error_message": None},
-                ],
-            ):
-                with mock.patch.object(tls_scanner, "assess_scope_data", return_value={"approved": True, "status": "approved", "errors": []}):
-                    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                        rc_weak = cryptoguard.main(["tls-check", "--host", "127.0.0.1", "--port", "8443", "--scope", str(scope_path)])
-            self.assertEqual(rc_weak, 1)
+            def _fake_legacy_probe(host: str, port: int, *, proto_label: str, **_kwargs: object) -> dict:
+                return {
+                    "protocol": proto_label,
+                    "status": "not_tested",
+                    "connected": False,
+                    "negotiated_version": None,
+                    "error_type": "network_error",
+                    "error_message": "ConnectionRefusedError: synthetic closed test port",
+                }
 
-            # 2. Non-PFS / CBC TLS 1.2 cipher detected directly
-            with mock.patch.object(
-                tls_scanner,
-                "_probe_tls_version",
-                side_effect=[
-                    {"connected": True, "negotiated_version": "TLSv1.3", "cipher_name": "TLS_AES_256_GCM_SHA384", "error_type": None, "error_message": None},
-                    {"connected": True, "negotiated_version": "TLSv1.2", "cipher_name": "TLS_RSA_WITH_AES_128_CBC_SHA", "error_type": None, "error_message": None},
-                ],
-            ):
-                res_pfs = tls_scanner.check_tls_endpoint("127.0.0.1", 8443, scope_data=scope, scope_schema=scope_schema, reference_time=ref_time)
-            self.assertTrue(any(f["rule_id"] == "cses.tls.weak-or-non-pfs-cipher" for f in res_pfs["findings"]))
+            with mock.patch.object(tls_scanner, "_probe_legacy_tls_version", side_effect=_fake_legacy_probe):
+                # 1. Weak negotiated cipher -> finding + CLI exit 1
+                with mock.patch.object(
+                    tls_scanner,
+                    "_probe_tls_version",
+                    side_effect=[
+                        {"connected": True, "negotiated_version": "TLSv1.3", "cipher_name": "TLS_AES_256_GCM_SHA384", "error_type": None, "error_message": None},
+                        {"connected": True, "negotiated_version": "TLSv1.2", "cipher_name": "RC4-MD5", "error_type": None, "error_message": None},
+                    ],
+                ):
+                    with mock.patch.object(tls_scanner, "assess_scope_data", return_value={"approved": True, "status": "approved", "errors": []}):
+                        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                            rc_weak = cryptoguard.main(["tls-check", "--host", "127.0.0.1", "--port", "8443", "--scope", str(scope_path)])
+                self.assertEqual(rc_weak, 1)
 
-            # 3. Partial TLS check MUST exit 2 by default and 0 only with --allow-partial
-            with mock.patch.object(
-                tls_scanner,
-                "_probe_tls_version",
-                side_effect=[
-                    {"connected": False, "negotiated_version": None, "cipher_name": None, "error_type": "tls_handshake_eof", "error_message": "EOF"},
-                    {"connected": True, "negotiated_version": "TLSv1.2", "cipher_name": "ECDHE-RSA-AES256-GCM-SHA384", "error_type": None, "error_message": None},
-                    {"connected": False, "negotiated_version": None, "cipher_name": None, "error_type": "tls_handshake_eof", "error_message": "EOF"},
-                    {"connected": True, "negotiated_version": "TLSv1.2", "cipher_name": "ECDHE-RSA-AES256-GCM-SHA384", "error_type": None, "error_message": None},
-                ],
-            ):
-                with mock.patch.object(tls_scanner, "assess_scope_data", return_value={"approved": True, "status": "approved", "errors": []}):
-                    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                        rc_part = cryptoguard.main(["tls-check", "--host", "127.0.0.1", "--port", "8443", "--scope", str(scope_path)])
-                        rc_allow = cryptoguard.main(["tls-check", "--host", "127.0.0.1", "--port", "8443", "--scope", str(scope_path), "--allow-partial"])
-            self.assertEqual(rc_part, 2)
-            self.assertEqual(rc_allow, 0)
+                # 2. Non-PFS / CBC TLS 1.2 cipher detected directly
+                with mock.patch.object(
+                    tls_scanner,
+                    "_probe_tls_version",
+                    side_effect=[
+                        {"connected": True, "negotiated_version": "TLSv1.3", "cipher_name": "TLS_AES_256_GCM_SHA384", "error_type": None, "error_message": None},
+                        {"connected": True, "negotiated_version": "TLSv1.2", "cipher_name": "TLS_RSA_WITH_AES_128_CBC_SHA", "error_type": None, "error_message": None},
+                    ],
+                ):
+                    res_pfs = tls_scanner.check_tls_endpoint("127.0.0.1", 8443, scope_data=scope, scope_schema=scope_schema, reference_time=ref_time)
+                self.assertTrue(any(f["rule_id"] == "cses.tls.weak-or-non-pfs-cipher" for f in res_pfs["findings"]))
+
+                # 3. Partial TLS check MUST exit 2 by default and 0 only with --allow-partial
+                with mock.patch.object(
+                    tls_scanner,
+                    "_probe_tls_version",
+                    side_effect=[
+                        {"connected": False, "negotiated_version": None, "cipher_name": None, "error_type": "tls_handshake_eof", "error_message": "EOF"},
+                        {"connected": True, "negotiated_version": "TLSv1.2", "cipher_name": "ECDHE-RSA-AES256-GCM-SHA384", "error_type": None, "error_message": None},
+                        {"connected": False, "negotiated_version": None, "cipher_name": None, "error_type": "tls_handshake_eof", "error_message": "EOF"},
+                        {"connected": True, "negotiated_version": "TLSv1.2", "cipher_name": "ECDHE-RSA-AES256-GCM-SHA384", "error_type": None, "error_message": None},
+                    ],
+                ):
+                    with mock.patch.object(tls_scanner, "assess_scope_data", return_value={"approved": True, "status": "approved", "errors": []}):
+                        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                            rc_part = cryptoguard.main(["tls-check", "--host", "127.0.0.1", "--port", "8443", "--scope", str(scope_path)])
+                            rc_allow = cryptoguard.main(["tls-check", "--host", "127.0.0.1", "--port", "8443", "--scope", str(scope_path), "--allow-partial"])
+                self.assertEqual(rc_part, 2)
+                self.assertEqual(rc_allow, 0)
 
 
 if __name__ == "__main__":
