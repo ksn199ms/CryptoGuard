@@ -233,11 +233,18 @@ class TestMilestone042EvidenceLeakAndCliSafety(unittest.TestCase):
             self.assertEqual(inp.read_text(encoding="utf-8"), original)
 
             # 2. Same path via relative traversal MUST fail unless --in-place
-            same_alias = root / "sub" / ".." / "secrets.txt"
-            same_alias.parent.mkdir(exist_ok=True)
+            sub_dir = root / "sub"
+            sub_dir.mkdir(exist_ok=True)
+            same_alias = sub_dir / ".." / "secrets.txt"
             with redirect_stderr(io.StringIO()):
                 rc_same = redact_sensitive_output.main(["--input", str(inp), "--output", str(same_alias)])
             self.assertEqual(rc_same, 2)
+            self.assertEqual(inp.read_text(encoding="utf-8"), original)
+
+            ghost_alias = root / "nonexistent_sub" / ".." / "secrets.txt"
+            with redirect_stderr(io.StringIO()):
+                rc_ghost = redact_sensitive_output.main(["--input", str(inp), "--output", str(ghost_alias)])
+            self.assertEqual(rc_ghost, 2)
             self.assertEqual(inp.read_text(encoding="utf-8"), original)
 
             # 3. --in-place combined with different --output MUST fail cleanly
