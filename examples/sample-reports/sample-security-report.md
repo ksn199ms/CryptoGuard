@@ -34,7 +34,7 @@ Assessment sample-checkout-api-001 completed (status=completed_with_findings) wi
 
 ## 8. Cryptographic Usage Inventory
 - **Total Inventoried Usages:** 4
-- **Schema Note:** Structured internal inventory; validate against official CycloneDX bom-1.6.schema.json before claiming full CycloneDX conformance.
+- **Schema Note:** Structured internal inventory; validate against official CycloneDX bom-1.7.schema.json before claiming full CycloneDX conformance.
 
 | File | Line | Language | Algorithm | Library/API | Status |
 |---|---:|---|---|---|---|

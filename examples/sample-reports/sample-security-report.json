@@ -218,7 +218,7 @@
         "timestamp": "2026-12-08T12:00:00Z"
       }
     ],
-    "cbom_validation_note": "Structured internal inventory; validate against official CycloneDX bom-1.6.schema.json before claiming full CycloneDX conformance."
+    "cbom_validation_note": "Structured internal inventory; validate against official CycloneDX bom-1.7.schema.json before claiming full CycloneDX conformance."
   },
   "security_findings": [
     {

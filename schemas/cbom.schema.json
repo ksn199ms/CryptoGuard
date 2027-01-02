@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://cryptoguard.local/schemas/cbom.schema.json",
-  "$comment": "Strict offline mirror of CycloneDX 1.6 CBOM object & cryptoProperties rules (additionalProperties=false on cryptoProperties sub-objects).",
-  "title": "CycloneDX 1.6 CBOM Export Schema",
+  "$comment": "Strict offline mirror of CycloneDX 1.7 CBOM object & cryptoProperties rules (additionalProperties=false on cryptoProperties sub-objects).",
+  "title": "CycloneDX 1.7 CBOM Export Schema",
   "type": "object",
   "required": [
     "bomFormat",
@@ -21,7 +21,7 @@
     },
     "specVersion": {
       "type": "string",
-      "enum": ["1.6", "1.7"]
+      "enum": ["1.7", "1.6"]
     },
     "serialNumber": {
       "type": "string",
@@ -72,11 +72,28 @@
                     "enum": [
                       "drbg", "mac", "block-cipher", "stream-cipher", "signature",
                       "hash", "pke", "xof", "kdf", "key-agree", "kem", "ae",
-                      "combiner", "other", "unknown"
+                      "combiner", "key-wrap", "other", "unknown"
+                    ]
+                  },
+                  "algorithmFamily": {
+                    "type": "string",
+                    "enum": [
+                      "3DES", "3GPP-XOR", "A5/1", "A5/2", "AES", "ARIA", "Ascon",
+                      "BLAKE2", "BLAKE3", "BLS", "Blowfish", "CAMELLIA", "CAST5", "CAST6",
+                      "CMAC", "CMEA", "ChaCha", "ChaCha20", "DES", "DSA", "ECDH", "ECDSA",
+                      "ECIES", "EdDSA", "ElGamal", "FFDH", "Fortuna", "GOST", "HC", "HKDF",
+                      "HMAC", "IDEA", "IKE-PRF", "KMAC", "LMS", "MD2", "MD4", "MD5",
+                      "MILENAGE", "ML-DSA", "ML-KEM", "MQV", "PBES1", "PBES2", "PBKDF1",
+                      "PBKDF2", "PBMAC1", "Poly1305", "RABBIT", "RC2", "RC4", "RC5", "RC6",
+                      "RIPEMD", "RSAES-OAEP", "RSAES-PKCS1", "RSASSA-PKCS1", "RSASSA-PSS",
+                      "SEED", "SHA-1", "SHA-2", "SHA-3", "SLH-DSA", "SNOW3G", "SP800-108",
+                      "Salsa20", "Serpent", "SipHash", "Skipjack", "TUAK", "Twofish",
+                      "Whirlpool", "X3DH", "XMSS", "Yarrow", "ZUC", "bcrypt"
                     ]
                   },
                   "parameterSetIdentifier": { "type": "string" },
                   "curve": { "type": "string" },
+                  "ellipticCurve": { "type": "string" },
                   "executionEnvironment": { "type": "string" },
                   "implementationPlatform": { "type": "string" },
                   "certificationLevel": { "type": "array" },

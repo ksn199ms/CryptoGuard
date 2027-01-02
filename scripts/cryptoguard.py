@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from _common import CRYPTOGUARD_VERSION, REPO_ROOT, load_json, load_yaml_or_json, save_json, utc_now_iso
+from _common import CRYPTOGUARD_VERSION, REPO_ROOT, SCHEMAS_DIR, load_json, load_yaml_or_json, save_json, utc_now_iso
 from crypto_classifier import classify_algorithm
 from generate_cbom import build_cbom_from_inventory, write_cbom_csv, write_inventory_csv
 from generate_risk_report import (
@@ -26,8 +26,9 @@ from generate_risk_report import (
     write_findings_csv,
     write_risk_register_csv,
 )
+from generate_sarif import build_sarif_from_findings, validate_sarif_data
 from redact_sensitive_output import redact_object, safe_exception_message
-from scanner_engine import scan_target
+from scanner_engine import build_baseline, scan_target
 from tls_scanner import check_tls_endpoint
 from validate_scope import assess_scope_data
 from validate_skill import validate_skill_repo
@@ -53,7 +54,7 @@ def _evaluate_ci_policy(
     if fail_on == "confirmed" and allow_needs_review is False:
         raise ValueError("Contradictory CI policy: --fail-on confirmed cannot be combined with --strict-review.")
 
-    eff_allow_review = True if allow_needs_review is None else allow_needs_review
+    eff_allow_review = False if allow_needs_review is None else allow_needs_review
 
     sev_triggers = {
         "critical": {"critical"},
@@ -119,6 +120,8 @@ def _write_all_outputs(
     save_json(out_dir / "security-report.json", report)
     (out_dir / "security-report.md").write_text(render_markdown_report(report), encoding="utf-8")
     (out_dir / "security-report.html").write_text(render_html_report(report), encoding="utf-8")
+    sarif_doc = build_sarif_from_findings(redacted_findings, scan_metadata=redacted_meta)
+    save_json(out_dir / "findings.sarif", sarif_doc)
     return report
 
 
@@ -143,8 +146,15 @@ def _run_scan_command(args: argparse.Namespace, *, ci_mode: bool = False) -> int
             return 2
         try:
             scope_data = load_yaml_or_json(scope_path)
-            scope_schema = load_json(REPO_ROOT / "schemas" / "scope.schema.json")
-            perm_result = assess_scope_data(scope_data, scope_schema, require_network=False)
+            scope_schema = load_json(SCHEMAS_DIR / "scope.schema.json")
+            target_ws = target.resolve() if target.is_dir() else target.resolve().parent
+            perm_result = assess_scope_data(
+                scope_data,
+                scope_schema,
+                require_network=False,
+                scope_path=scope_path.resolve(),
+                target_workspace=target_ws,
+            )
         except Exception as exc:
             print(f"ERROR [status=invalid]: Failed to validate scope ({safe_exception_message(exc)})", file=sys.stderr)
             return 2
@@ -169,7 +179,29 @@ def _run_scan_command(args: argparse.Namespace, *, ci_mode: bool = False) -> int
             return 2
         exclusions = list((scope_data.get("exclusions") or {}).get("paths", []))
 
-    scan_res = scan_target(target, assessment_id=args.assessment_id, exclusions=exclusions)
+    baseline_doc: dict[str, Any] | None = None
+    if getattr(args, "baseline", None):
+        bpath = Path(args.baseline)
+        if not bpath.is_file():
+            print(f"ERROR [status=invalid]: Baseline file not found: {bpath}", file=sys.stderr)
+            return 2
+        try:
+            baseline_doc = load_json(bpath)
+        except Exception as exc:
+            print(f"ERROR [status=invalid]: Failed to load baseline ({safe_exception_message(exc)})", file=sys.stderr)
+            return 2
+
+    cli_exclusions = list(getattr(args, "exclude", None) or [])
+    combined_exclusions = exclusions + [ex for ex in cli_exclusions if ex not in exclusions]
+    scan_res = scan_target(
+        target,
+        assessment_id=args.assessment_id,
+        exclusions=combined_exclusions,
+        respect_gitignore=bool(getattr(args, "respect_gitignore", False)),
+        baseline=baseline_doc,
+    )
+    if getattr(args, "save_baseline", None):
+        save_json(Path(args.save_baseline), build_baseline(scan_res))
     findings_doc = {
         "schema_version": "1.0.0",
         "generated_at": scan_res["generated_at"],
@@ -244,6 +276,14 @@ def _run_scan_command(args: argparse.Namespace, *, ci_mode: bool = False) -> int
         print("OVERRIDE ACTIVE (--allow-partial): proceeding with incomplete scan coverage caveat.", file=sys.stderr)
 
     if ci_mode:
+        expired_sups = scan_res.get("expired_suppressions") or []
+        invalid_sups = scan_res.get("invalid_suppressions") or []
+        if (expired_sups or invalid_sups) and not getattr(args, "allow_expired_suppressions", False):
+            print(
+                f"CI POLICY FAILED: {len(expired_sups)} expired and {len(invalid_sups)} invalid inline suppression(s) detected.",
+                file=sys.stderr,
+            )
+            return 1
         try:
             should_fail, failing_ids = _evaluate_ci_policy(
                 scan_res["findings"],
@@ -269,7 +309,7 @@ def _run_tls_check_command(args: argparse.Namespace) -> int:
 
     try:
         scope_data = load_yaml_or_json(scope_path)
-        scope_schema = load_json(REPO_ROOT / "schemas" / "scope.schema.json")
+        scope_schema = load_json(SCHEMAS_DIR / "scope.schema.json")
     except Exception as exc:
         print(f"ERROR [status=invalid]: Could not load scope ({safe_exception_message(exc)})", file=sys.stderr)
         return 2
@@ -366,6 +406,10 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--output-dir", "-o", help="Directory to write findings, inventory, CBOM, CSV, Markdown, and HTML reports.")
         p.add_argument("--assessment-id", default="cryptoguard-assessment", help="Assessment identifier.")
         p.add_argument("--audience", choices=["executive", "engineering", "combined"], default="combined")
+        p.add_argument("--exclude", action="append", default=[], help="Explicit path/glob exclusion (repeatable).")
+        p.add_argument("--respect-gitignore", action="store_true", help="Exclude paths matching top-level .gitignore (disclosed in scan coverage).")
+        p.add_argument("--baseline", help="Optional baseline JSON path to filter previously accepted finding fingerprints.")
+        p.add_argument("--save-baseline", help="Optional path to write a baseline JSON manifest from this scan's findings.")
         p.add_argument("--allow-partial", action="store_true", help="Allow partial scans to proceed instead of failing with exit code 2.")
 
     p_scan = sub.add_parser("scan", help="Scan a repository or file and generate inventory & reports.")
@@ -388,7 +432,12 @@ def main(argv: list[str] | None = None) -> int:
         "--allow-needs-review",
         action="store_true",
         default=None,
-        help="Allow manual-review findings without failing CI (default when --fail-on is not `any`; invalid with `--fail-on any`).",
+        help="Explicit opt-in allowing manual-review findings without failing CI (strict review is enforced by default).",
+    )
+    p_ci.add_argument(
+        "--allow-expired-suppressions",
+        action="store_true",
+        help="Explicit opt-in allowing expired or invalid inline suppressions without failing CI.",
     )
     p_ci.add_argument(
         "--strict-review",
@@ -425,6 +474,10 @@ def main(argv: list[str] | None = None) -> int:
     p_val = sub.add_parser("validate", help="Validate CryptoGuard skill structure, schemas, and links.")
     p_val.add_argument("--root", type=Path, default=REPO_ROOT, help="Repository root.")
 
+    p_sarif = sub.add_parser("sarif", help="Export validated SARIF 2.1.0 output from an existing findings JSON.")
+    p_sarif.add_argument("--findings", required=True, type=Path, help="Canonical findings JSON file.")
+    p_sarif.add_argument("--output", "-o", required=True, type=Path, help="Destination SARIF 2.1.0 path.")
+
     args = parser.parse_args(argv)
     if args.command == "scan":
         return _run_scan_command(args, ci_mode=False)
@@ -435,6 +488,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "classify":
         res = classify_algorithm(args.algorithm, key_size_bits=args.key_bits, mode=args.mode, purpose=args.purpose)
         print(json.dumps(res.to_dict(), indent=2))
+        return 0
+    if args.command == "sarif":
+        if not args.findings.is_file():
+            print(f"ERROR: findings JSON not found: {args.findings}", file=sys.stderr)
+            return 2
+        fdoc = load_json(args.findings)
+        sdoc = build_sarif_from_findings(fdoc)
+        serrs = validate_sarif_data(sdoc)
+        if serrs:
+            print("SARIF VALIDATION FAILED:\n  " + "\n  ".join(serrs), file=sys.stderr)
+            return 1
+        save_json(args.output, sdoc)
+        print(f"Generated SARIF 2.1.0 report: {args.output}")
         return 0
     if args.command == "validate":
         errs = validate_skill_repo(args.root.resolve())

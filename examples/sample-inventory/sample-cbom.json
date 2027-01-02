@@ -1,17 +1,17 @@
 {
-  "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+  "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
   "bomFormat": "CycloneDX",
-  "specVersion": "1.6",
-  "serialNumber": "urn:uuid:803d7bd3-ff55-508f-ae5f-2943ea1f0c63",
+  "specVersion": "1.7",
+  "serialNumber": "urn:uuid:d6485f4c-a768-534c-b1e8-533ffafe9eb3",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-24T12:00:00Z",
+    "timestamp": "2027-01-02T16:57:57Z",
     "tools": {
       "components": [
         {
           "type": "application",
           "name": "cryptoguard",
-          "version": "0.7.0"
+          "version": "0.8.0"
         }
       ]
     },
@@ -22,7 +22,7 @@
       },
       {
         "name": "cses:content_sha256",
-        "value": "42f4e3925d9cd1d4752c5c752a5879d718e86ea919c8c55d27f14116ddab6271"
+        "value": "0dc2256f8c05f5a39b6dfd40134acada5d1650d88f0315e927a18ef64eb5d236"
       },
       {
         "name": "cbom:validation_status",
@@ -43,6 +43,7 @@
             "encrypt",
             "decrypt"
           ],
+          "algorithmFamily": "AES",
           "nistQuantumSecurityLevel": 0,
           "parameterSetIdentifier": "128",
           "mode": "ecb",
@@ -115,6 +116,7 @@
             "encrypt",
             "decrypt"
           ],
+          "algorithmFamily": "AES",
           "nistQuantumSecurityLevel": 5,
           "parameterSetIdentifier": "256",
           "mode": "gcm",
@@ -187,6 +189,7 @@
             "encapsulate",
             "decapsulate"
           ],
+          "algorithmFamily": "ML-KEM",
           "nistQuantumSecurityLevel": 3,
           "parameterSetIdentifier": "ML-KEM-768"
         }

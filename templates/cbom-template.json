@@ -1,7 +1,7 @@
 {
-  "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+  "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
   "bomFormat": "CycloneDX",
-  "specVersion": "1.6",
+  "specVersion": "1.7",
   "serialNumber": "urn:uuid:00000000-0000-4000-8000-000000000001",
   "version": 1,
   "metadata": {
@@ -31,6 +31,7 @@
         "assetType": "algorithm",
         "algorithmProperties": {
           "primitive": "ae",
+          "algorithmFamily": "AES",
           "parameterSetIdentifier": "256",
           "mode": "gcm",
           "cryptoFunctions": ["encrypt", "decrypt"],

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate CycloneDX 1.6-structured CBOM JSON and CSV exports from validated inventory."""
+"""Generate CycloneDX 1.7-structured CBOM JSON and CSV exports from validated inventory."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from _common import CRYPTOGUARD_VERSION, REPO_ROOT, load_json, save_json, utc_now_iso, validate_against_schema
+from _common import CRYPTOGUARD_VERSION, REPO_ROOT, SCHEMAS_DIR, load_json, save_json, utc_now_iso, validate_against_schema
 from crypto_classifier import classify_algorithm
 from redact_sensitive_output import redact_object, redact_text
 from validate_inventory import validate_inventory_data
@@ -44,6 +44,43 @@ def sanitize_csv_cell(value: Any) -> str:
     if first_ord < 0x20 or stripped.startswith(_FORMULA_PREFIXES):
         return "'" + redacted
     return redacted
+
+
+_CDX17_ALGORITHM_FAMILIES = frozenset({
+    "3DES", "AES", "ARIA", "BLAKE2", "BLAKE3", "Blowfish", "CAMELLIA", "CAST5", "CMAC",
+    "ChaCha", "ChaCha20", "DES", "DSA", "ECDH", "ECDSA", "ECIES", "EdDSA", "ElGamal",
+    "FFDH", "GOST", "HKDF", "HMAC", "MD2", "MD4", "MD5", "ML-DSA", "ML-KEM", "PBKDF2",
+    "Poly1305", "RC2", "RC4", "RIPEMD", "RSAES-OAEP", "RSAES-PKCS1", "RSASSA-PKCS1",
+    "RSASSA-PSS", "SEED", "SHA-1", "SHA-2", "SHA-3", "SLH-DSA", "Twofish", "bcrypt",
+})
+
+
+def _resolve_cdx17_algorithm_family(algorithm: str, alg_family: str, cls: Any, purpose: str) -> str | None:
+    """Map internal algorithm family to official CycloneDX 1.7 algorithmFamiliesEnum value."""
+    upper = (algorithm or "").upper()
+    if alg_family in _CDX17_ALGORITHM_FAMILIES:
+        return alg_family
+    if alg_family == "ChaCha20-Poly1305":
+        return "ChaCha20"
+    if alg_family == "DH":
+        return "FFDH"
+    if alg_family == "RSA":
+        if "PSS" in upper:
+            return "RSASSA-PSS"
+        if "OAEP" in upper:
+            return "RSAES-OAEP"
+        if "PKCS1" in upper and "ENC" in purpose:
+            return "RSAES-PKCS1"
+        return "RSASSA-PKCS1"
+    if alg_family == "ECC":
+        if "ED25519" in upper or "ED448" in upper or "EDDSA" in upper:
+            return "EdDSA"
+        if "ECDH" in upper or "X25519" in upper or "X448" in upper or purpose == "key-exchange":
+            return "ECDH"
+        return "ECDSA"
+    if cls.family == "SHA-2/SHA-3":
+        return "SHA-3" if ("SHA3" in upper or "SHA-3" in upper) else "SHA-2"
+    return None
 
 
 def _resolve_algorithm_family(algorithm: str, cls: Any) -> str:
@@ -213,6 +250,11 @@ def build_cbom_from_inventory(inventory: dict[str, Any], *, timestamp: str | Non
                 "primitive": primitive,
                 "cryptoFunctions": functions,
             }
+            cdx17_family = _resolve_cdx17_algorithm_family(algo, alg_family, cls_info, purpose)
+            if cdx17_family is not None:
+                alg_props["algorithmFamily"] = cdx17_family
+            if params.get("curve"):
+                alg_props["ellipticCurve"] = str(params["curve"])
             q_lvl = _infer_nist_quantum_level(algo, key_bits, params.get("mode"))
             if q_lvl is not None:
                 alg_props["nistQuantumSecurityLevel"] = q_lvl
@@ -312,9 +354,9 @@ def build_cbom_from_inventory(inventory: dict[str, Any], *, timestamp: str | Non
     serial_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"cryptoguard:cbom:{canonical_digest}"))
 
     cbom = {
-        "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+        "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
         "bomFormat": "CycloneDX",
-        "specVersion": "1.6",
+        "specVersion": "1.7",
         "serialNumber": f"urn:uuid:{serial_uuid}",
         "version": 1,
         "metadata": {
@@ -460,12 +502,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--inventory-schema",
         type=Path,
-        default=REPO_ROOT / "schemas" / "inventory.schema.json",
+        default=SCHEMAS_DIR / "inventory.schema.json",
     )
     parser.add_argument(
         "--cbom-schema",
         type=Path,
-        default=REPO_ROOT / "schemas" / "cbom.schema.json",
+        default=SCHEMAS_DIR / "cbom.schema.json",
     )
     args = parser.parse_args(argv)
 
