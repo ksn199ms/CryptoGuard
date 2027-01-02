@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-02
+
+### Security Remediation, Architecture & Packaging Upgrade
+
+#### Critical Bypasses, Redaction & Scope Hardening (`Issues 1–3, 11–12`)
+- **Fail-Closed Skill Directory Exclusion (`Issue 1`):** Replaced untrusted `SKILL.md` name-matching and `scripts/cryptoguard.py` marker checks in `scripts/scanner_engine.py` with canonical path comparison against independently resolved CryptoGuard installation roots, blocking malicious repositories from evading scans.
+- **Scan `build/` and `dist/` by Default (`Issue 2`):** Removed blanket `build`/`dist` exclusions from `_DEFAULT_SKIP_DIRS`, added explicit `--exclude` / `--respect-gitignore` flags with full exclusion disclosure in reports, and preserved strict fail-closed coverage accounting.
+- **Imported SARIF & CLI Secret Redaction (`Issues 3, 12`):** Extended `scripts/evidence_masker.py`, `scripts/redact_sensitive_output.py`, and `scripts/normalize_findings.py` to scrub secrets in external SARIF `message.text`/properties, `curl -H` headers, `mysql -p` passwords, CLI secret flags, and prose tokens before normalization/serialization, upgraded `redact_sensitive_output.py --check` to recursively verify entire directories and HTML-escaped output without printing leaked values, and preserved safe non-secret evidence (`algorithm="none"`, non-credential URLs, safe object keys, `Bearer [REDACTED_CREDENTIAL]`).
+- **SSRF / IPv4-Mapped IPv6 / Workspace Scope Hardening (`Issue 11`):** Updated `scripts/validate_scope.py` to unwrap IPv4-mapped IPv6 (`::ffff:...`), block cloud metadata (`169.254.169.254`, `fd00:ec2::254`, `metadata.google.internal`) and link-local addresses in manifests, DNS resolution, and socket connects, and require valid HMAC signatures (`sign_scope_manifest` / `verify_scope_signature`) whenever a scope manifest resides inside the scanned workspace.
+
+#### Detection Precision, Inventory, TLS & Policy Enforcement (`Issues 4–10, 13`)
+- **CycloneDX 1.7 CBOM & Exact Inventory Extraction (`Issue 4`):** Upgraded `schemas/cbom.schema.json`, `templates/cbom-template.json`, `scripts/generate_cbom.py`, and `examples/sample-inventory/` to CycloneDX `1.7` (`algorithmFamily`, `ellipticCurve`), and refined `_INVENTORY_PATTERNS` / `_refine_inventory_facts` so `3DES`+`CBC`, `HMAC-SHA1`, `AES-GCM` (`MODE_GCM`/`modes.GCM`), `P-192` (`96`-bit / `nist/P-192`), and distinct `RSA-1024`/`RSA-2048` nodes are classified accurately.
+- **TLS Client Limitations & Multi-Cipher Enumeration (`Issues 5, 6`):** Updated `scripts/tls_scanner.py` to probe SSLv3 cleanly and record OpenSSL-disabled `SSLv3` in `client_limitations` without falsely marking hardened TLS 1.2/1.3 servers `partial`, and added `_enumerate_offered_ciphers` to surface weak offered suites even when an AEAD cipher is preferred first.
+- **AST/Dataflow & False-Positive Precision (`Issues 7, 8, 10, 13`):** Extended Python `ast` and non-Python variable propagation (`VERIFY=False`, `**opts`, `hashlib.new(ALGO)`, JS `createHash(algo)`/`createCipheriv(mode)`/`rejectUnauthorized`, Java `Cipher.getInstance(T)`), ignored non-secret matches inside plain string literals/UI color randoms/advisory text, preserved `severity="high"` + `verification_status="needs_investigation"` for unauthenticated `AES/CBC`, added cross-rule Java/Kotlin ECB deduplication (`also_matched_rules`), and made CI default to fail-closed on `needs_investigation` unless `--allow-needs-review` is passed.
+- **Scoped Suppressions & Baselines (`Issue 9`):** Added `# cryptoguard:ignore[rule-id] -- Reason: ...; expires=YYYY-MM-DD` inline suppression validation (rejecting wildcards, missing reasons, expired suppressions, and bare `# nosec`) plus deterministic fingerprint baselines (`--baseline` / `--save-baseline`).
+
+#### Packaging, SARIF 2.1.0, Refactoring & CI Automation
+- **Installable Python Package (`pyproject.toml`, `src/cryptoguard/`):** Added wheel/CLI packaging (`cryptoguard` entrypoint via `importlib.util.spec_from_file_location`, `_bundled_*` data directories, and `CRYPTOGUARD_ASSET_ROOT` resolution) verified outside the repository root.
+- **SARIF 2.1.0 Export (`scripts/generate_sarif.py`):** Added `findings.sarif` export in `ci`/`scan` plus standalone `cryptoguard sarif` subcommand and structural validation (`validate_sarif_data`).
+- **Modular Refactoring & GitHub Action (`action.yml`):** Decomposed oversized functions (`classify_algorithm`, `build_rule_registry`, `scan_target`), added reusable composite GitHub Action (`action.yml`), hardened `.github/workflows/test.yml` (expanded Ruff, mypy, 82% coverage floor, CycloneDX 1.7 + SARIF 2.1.0 schema checks, outside-repo wheel CLI test), and removed obsolete point-in-time `CRYPTGUARD_REMEDIATION_REPORT.md`.
+
 ### Security & Accuracy Remediation (Hardening Audit)
 - **Fail-Closed Evidence Masking & Nested Context Redaction (`Finding 1`, `Finding 4`):**
   - Removed unsafe punctuation exemptions (`(`, `)`, `;`, `{`, `}`) on unquoted config assignments in `scripts/evidence_masker.py` and `scripts/redact_sensitive_output.py`, tightened config-key boundaries so line-number prefixes (`2:`) are never confused with config keys, added 1:1 line-preserving YAML block-scalar (`|` / `>`), XML comment (`<!-- ... -->`), XML CDATA (`<![CDATA[...]]>`), and Docker space-separated `ENV` masking, and switched `scanner_engine.py` and `normalize_findings.py` to full-file pre-masking prior to context-window extraction.

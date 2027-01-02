@@ -13,7 +13,7 @@ Act as a Principal Cryptographic Security Engineer performing structured, eviden
 - **Source code & dependencies**: Encryption, hashing, signatures, RNGs, KDFs, key storage, certificate handling, and third-party crypto packages.
 - **Supported code languages**: Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, PHP, Ruby, Kotlin, Swift, and Dart (see [rules/README.md](rules/README.md) for rule coverage and unsupported-language boundaries).
 - **Transport & PKI**: TLS/SSL protocol versions, cipher suites, key exchange groups, X.509 certificate chains, revocation, and validation logic.
-- **Inventory & PQC readiness**: Canonical cryptographic inventories, CycloneDX 1.6-structured CBOM exports, and post-quantum migration roadmaps.
+- **Inventory & PQC readiness**: Canonical cryptographic inventories, CycloneDX 1.7-structured CBOM exports, SARIF 2.1.0 findings exports, and post-quantum migration roadmaps.
 - **Risk, remediation & verification**: Explainable risk prioritization, human-approved diffs, and before-and-after verification.
 
 ## 2. Activation Conditions
@@ -76,11 +76,12 @@ Select tools dynamically based on target type, authorization scope, and local bi
 | Authorized cloud posture | `prowler` (`-M json-ocsf`) | Review IaC templates offline; mark live cloud controls `NOT TESTED` |
 
 Never fabricate tool CLI flags or require an unavailable binary. Always run these **deterministic local Python scripts** (standard library, zero mandatory third-party deps):
-- `scripts/cryptoguard.py` — Unified CLI (`scan`, `ci`, `tls-check`, `classify`, `validate`) producing inventory, CBOM, formula-safe CSVs, HTML, and primary `security-report.md` outputs (exits `1` on policy violations, `2` on `nothing_scanned`, `partial` coverage including unresolved legacy TLS probes, invalid scope, or contradictory flags unless explicitly overridden).
-- `scripts/validate_scope.py` — Enforce `allowed_operations`, host, port, protocol, CIDR/wildcard exclusions, hostname-to-IP exclusion checks, non-empty exclusion validation, manifest endpoint validation, approval, and expiry before any active scan (`tls_scanner.py` also pins validated IPs at TCP connect time to block DNS rebinding).
+- `scripts/cryptoguard.py` — Unified CLI (`scan`, `ci`, `tls-check`, `classify`, `validate`, `sarif`) producing inventory, CycloneDX 1.7 CBOM, SARIF 2.1.0, formula-safe CSVs, HTML, and primary `security-report.md` outputs (exits `1` on policy violations including `needs_investigation` unless `--allow-needs-review` is explicitly passed, `2` on `nothing_scanned`, `partial` coverage, invalid scope, expired/invalid suppressions, or contradictory flags unless explicitly overridden).
+- `scripts/validate_scope.py` — Enforce `allowed_operations`, host, port, protocol, CIDR/wildcard exclusions, hostname-to-IP exclusion checks, IPv4-mapped IPv6 unwrapping (`::ffff:...`), cloud metadata / link-local blocking, non-empty exclusion validation, HMAC scope signature support (workspace-resident unsigned scope manifests rejected), approval, and expiry before any active scan (`tls_scanner.py` also pins validated IPs at TCP connect time to block DNS rebinding).
 - `scripts/normalize_findings.py` — Normalize Semgrep JSON, SARIF 2.1.0, SSLyze JSON, or native JSON into [finding.schema.json](schemas/finding.schema.json) while enforcing strict `--source-root` path containment and evidence masking.
 - `scripts/validate_inventory.py` — Validate cryptographic inventories against [inventory.schema.json](schemas/inventory.schema.json).
-- `scripts/generate_cbom.py` — Build CycloneDX 1.6-aligned local CBOM JSON and CSV exports validated against strict [cbom.schema.json](schemas/cbom.schema.json) (and official CycloneDX 1.6 JSON Schema when `jsonschema` + schema file are present).
+- `scripts/generate_cbom.py` — Build CycloneDX 1.7-aligned local CBOM JSON and CSV exports validated against strict [cbom.schema.json](schemas/cbom.schema.json) (and official CycloneDX 1.7 JSON Schema when `jsonschema` + schema file are present).
+- `scripts/generate_sarif.py` — Export redacted findings to SARIF 2.1.0 (`findings.sarif`) validated by `validate_sarif_data()`.
 - `scripts/generate_risk_report.py` — Produce prioritized risk registers, formula-safe CSVs, and sanitized `security-report.md` / HTML / JSON reports.
 - `scripts/evidence_masker.py` & `scripts/redact_sensitive_output.py` — Deny-by-default evidence masking and non-destructive CLI scrubbing (`--output`, `--in-place`, or `--check`).
 - `scripts/verify_rule_consistency.py` — Verify built-in rules, Semgrep YAML rules, and shared rule-policy consistency.

@@ -19,4 +19,4 @@ Ensure discovery outputs are assembled into a canonical inventory conforming to 
 
 ## 3. Conformance & Transparency Rule
 - Record `coverage_limitations` accurately in both canonical inventory and CBOM metadata.
-- **Do NOT claim full official CycloneDX conformance** unless `out/cbom.json` is additionally validated against the official CycloneDX JSON schema (`http://cyclonedx.org/schema/bom-1.6.schema.json` or `bom-1.7.schema.json`). Without external official schema verification, describe the output accurately as *"CycloneDX 1.6-structured CBOM validated against local subset schema"*.
+- **Do NOT claim full official CycloneDX conformance** unless `out/cbom.json` is additionally validated against the official CycloneDX JSON schema (`http://cyclonedx.org/schema/bom-1.7.schema.json`). Without external official schema verification, describe the output accurately as *"CycloneDX 1.7-structured CBOM validated against local subset schema"*.

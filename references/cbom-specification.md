@@ -7,11 +7,11 @@
   - Official Repository: `https://github.com/CycloneDX/specification`
 - **Canonical Internal Data Model:** Defined in `schemas/inventory.schema.json`, capturing source/config provenance that CycloneDX alone may normalize at a higher abstraction level.
 
-> **Conformance Rule:** Generating JSON with `"bomFormat": "CycloneDX"` and `"specVersion": "1.6"` produces a *CycloneDX-structured* CBOM. **Do not claim full CycloneDX standard conformance** unless the generated JSON has been validated against the official CycloneDX JSON schema (`bom-1.6.schema.json` or `bom-1.7.schema.json`). Local validation with `schemas/cbom.schema.json` checks only our structural subset.
+> **Conformance Rule:** Generating JSON with `"bomFormat": "CycloneDX"` and `"specVersion": "1.7"` produces a *CycloneDX-structured* CBOM. **Do not claim full CycloneDX standard conformance** unless the generated JSON has been validated against the official CycloneDX JSON schema (`bom-1.7.schema.json` + companion definitions). Local validation with `schemas/cbom.schema.json` checks only our structural subset.
 
 ## 2. Canonical Internal Model vs. CycloneDX `cryptoProperties`
 
-| Canonical Inventory Field (`inventory.schema.json`) | CycloneDX 1.6 CBOM Mapping | Notes |
+| Canonical Inventory Field (`inventory.schema.json`) | CycloneDX 1.7 CBOM Mapping | Notes |
 |---|---|---|
 | `component_id` | `components[].bom-ref` | Unique deterministic reference ID |
 | `component_name` | `components[].name` | Human-readable component/algorithm name |
@@ -26,6 +26,6 @@
 
 ## 3. Required CBOM Output Formats
 
-1. **JSON (`scripts/generate_cbom.py --format json`):** CycloneDX 1.6-structured JSON conforming to `schemas/cbom.schema.json`, recording validation status (`cbom:validation_status`) transparently in `metadata.properties`.
+1. **JSON (`scripts/generate_cbom.py --format json`):** CycloneDX 1.7-structured JSON conforming to `schemas/cbom.schema.json`, recording validation status (`cbom:validation_status`) transparently in `metadata.properties`.
 2. **CSV (`scripts/generate_cbom.py --format csv`):** Flat engineering inventory table preserving all 17 canonical fields for spreadsheet triage, compliance teams, and diff tracking.
 3. **Combined (`--format both`):** Generates both `.json` and `.csv` atomically from one validated canonical inventory.

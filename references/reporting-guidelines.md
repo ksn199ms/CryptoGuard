@@ -51,5 +51,5 @@ Every full assessment report (`scripts/generate_risk_report.py` & `templates/sec
 | IETF RFC 9954 — *Hybrid Key Exchange in TLS 1.3* | https://www.rfc-editor.org/info/rfc9954 | July 2026 | 2026-12-08 | PQ/T hybrid TLS 1.3 framework; check RFC Editor errata |
 | IETF RFC 10024 — *PQ/T Hybrid Key Agreement for TLS 1.3* | https://www.rfc-editor.org/info/rfc10024 | August 2026 | 2026-12-08 | Registers `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024` |
 | IETF RFC 9106 — *Argon2* | https://www.rfc-editor.org/info/rfc9106 | September 2021 | 2026-12-08 | Argon2id password hashing specification |
-| CycloneDX v1.6 Specification (CBOM) | http://cyclonedx.org/schema/bom-1.6.schema.json | 2024 (v1.7 subsequent) | 2026-12-08 | `cryptoProperties` schema |
+| CycloneDX v1.7 Specification (CBOM) | http://cyclonedx.org/schema/bom-1.7.schema.json | 2025 | 2027-01-02 | `cryptoProperties` schema (`algorithmFamily`, `ellipticCurve`) |
 | Agent Skills Open Standard | https://agentskills.io | Current Open Spec | 2026-12-08 | `SKILL.md` frontmatter and directory conventions |
