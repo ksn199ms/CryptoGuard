@@ -87,7 +87,6 @@ class TestMilestone060Fixes(unittest.TestCase):
                 self.assertEqual(errors, [], f"CBOM failed strict schema validation: {errors}")
                 for comp in cbom["components"]:
                     cp = comp.get("cryptoProperties") or {}
-                    alg = cp.get("algorithmProperties") or {}
                     if comp["type"] == "cryptographic-asset" and cp.get("assetType") == "algorithm":
                         self.assertEqual(cbom["specVersion"], "1.7")
                         prop_names = {p["name"] for p in comp.get("properties", [])}

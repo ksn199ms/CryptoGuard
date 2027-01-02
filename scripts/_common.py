@@ -364,7 +364,7 @@ def validate_against_schema(data: Any, schema: dict[str, Any], path: str = "$") 
         elif expected_type == "integer":
             type_ok = isinstance(data, int) and not isinstance(data, bool)
         elif expected_type == "number":
-            type_ok = isinstance(data, (int, float)) and not isinstance(data, bool)
+            type_ok = isinstance(data, int | float) and not isinstance(data, bool)
         elif expected_type == "boolean":
             type_ok = isinstance(data, bool)
         elif expected_type == "null":
@@ -399,7 +399,7 @@ def validate_against_schema(data: Any, schema: dict[str, Any], path: str = "$") 
         elif fmt is not None and fmt not in _SUPPORTED_FORMATS:
             errors.append(f"{path}: unsupported string format {fmt!r}")
 
-    if isinstance(data, (int, float)) and not isinstance(data, bool):
+    if isinstance(data, int | float) and not isinstance(data, bool):
         if "minimum" in schema and data < schema["minimum"]:
             errors.append(f"{path}: value {data} < minimum {schema['minimum']}")
         if "maximum" in schema and data > schema["maximum"]:

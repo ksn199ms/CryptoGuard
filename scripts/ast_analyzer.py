@@ -13,6 +13,7 @@ import io
 import re
 import tokenize
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -174,22 +175,22 @@ def _collect_local_shadowed_names(func_node: ast.FunctionDef | ast.AsyncFunction
     stack: list[ast.AST] = list(func_node.body)
     while stack:
         child = stack.pop()
-        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             shadowed.add(child.name)
             continue
         if isinstance(child, ast.Assign):
             for tgt in child.targets:
                 if isinstance(tgt, ast.Name):
                     shadowed.add(tgt.id)
-                elif isinstance(tgt, (ast.Tuple, ast.List)):
+                elif isinstance(tgt, ast.Tuple | ast.List):
                     for elt in tgt.elts:
                         if isinstance(elt, ast.Name):
                             shadowed.add(elt.id)
         elif isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name):
             shadowed.add(child.target.id)
-        elif isinstance(child, (ast.For, ast.AsyncFor)) and isinstance(child.target, ast.Name):
+        elif isinstance(child, ast.For | ast.AsyncFor) and isinstance(child.target, ast.Name):
             shadowed.add(child.target.id)
-        elif isinstance(child, (ast.Import, ast.ImportFrom)):
+        elif isinstance(child, ast.Import | ast.ImportFrom):
             for al in child.names:
                 shadowed.add(al.asname or al.name.split(".")[0])
         stack.extend(ast.iter_child_nodes(child))
@@ -216,13 +217,13 @@ _PYTHON_KEY_SINKS = {
 def _constant_key_literal_len(node: ast.AST) -> int | None:
     """Return literal byte/char length if a Python AST expression is a constant key/secret literal, else None."""
     if isinstance(node, ast.Constant):
-        if isinstance(node.value, (str, bytes)) and len(node.value) >= 1:
+        if isinstance(node.value, str | bytes) and len(node.value) >= 1:
             return len(node.value)
         return None
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
-        if isinstance(node.left, ast.Constant) and isinstance(node.left.value, (str, bytes)) and isinstance(node.right, ast.Constant) and isinstance(node.right.value, int):
+        if isinstance(node.left, ast.Constant) and isinstance(node.left.value, str | bytes) and isinstance(node.right, ast.Constant) and isinstance(node.right.value, int):
             return len(node.left.value) * max(0, node.right.value)
-        if isinstance(node.right, ast.Constant) and isinstance(node.right.value, (str, bytes)) and isinstance(node.left, ast.Constant) and isinstance(node.left.value, int):
+        if isinstance(node.right, ast.Constant) and isinstance(node.right.value, str | bytes) and isinstance(node.left, ast.Constant) and isinstance(node.left.value, int):
             return len(node.right.value) * max(0, node.left.value)
     if isinstance(node, ast.Call):
         try:
@@ -411,13 +412,13 @@ def extract_python_logical_statements_with_diagnostics(
     const_env: dict[str, Any] = {}
 
     def _eval_python_const_value(node: ast.AST) -> tuple[bool, Any]:
-        if isinstance(node, ast.Constant) and isinstance(node.value, (bool, str, int)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, bool | str | int):
             return True, node.value
         if isinstance(node, ast.Name) and node.id in const_env:
             return True, const_env[node.id]
         if isinstance(node, ast.Dict):
             resolved: dict[str, Any] = {}
-            for k_node, v_node in zip(node.keys, node.values):
+            for k_node, v_node in zip(node.keys, node.values, strict=False):
                 if isinstance(k_node, ast.Constant) and isinstance(k_node.value, str):
                     ok_v, val_v = _eval_python_const_value(v_node)
                     if ok_v:
@@ -434,7 +435,7 @@ def extract_python_logical_statements_with_diagnostics(
         helpers: dict[str, tuple[str, int | None]],
     ) -> None:
         for child in ast.walk(expr):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
                 continue
             if isinstance(child, ast.Call):
                 start = getattr(child, "lineno", None)
@@ -523,7 +524,7 @@ def extract_python_logical_statements_with_diagnostics(
     ) -> dict[str, tuple[str, int | None]]:
         local_helpers = dict(outer_helpers)
         for st in stmts:
-            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if isinstance(st, ast.FunctionDef | ast.AsyncFunctionDef):
                 summary = _summarize_python_const_helper(st, local_helpers)
                 if summary is not None:
                     local_helpers[st.name] = summary
@@ -540,13 +541,13 @@ def extract_python_logical_statements_with_diagnostics(
     ) -> None:
         suite_helpers = _collect_suite_helpers(stmts, helpers)
         for st in stmts:
-            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if isinstance(st, ast.FunctionDef | ast.AsyncFunctionDef):
                 shadowed = _collect_local_shadowed_names(st)
                 next_aliases = active_aliases
                 if active_aliases:
                     local_reimports: set[str] = set()
                     for child in st.body:
-                        if isinstance(child, (ast.Import, ast.ImportFrom)):
+                        if isinstance(child, ast.Import | ast.ImportFrom):
                             for al in child.names:
                                 local_reimports.add(al.asname or al.name.split(".")[0])
                     effective_shadowed = shadowed - local_reimports
@@ -580,14 +581,14 @@ def extract_python_logical_statements_with_diagnostics(
                 int_env.update(common_ints)
                 continue
 
-            if isinstance(st, (ast.For, ast.AsyncFor, ast.While)):
+            if isinstance(st, ast.For | ast.AsyncFor | ast.While):
                 if isinstance(st, ast.While):
                     _inspect_expr_calls(st.test, active_aliases, key_env, int_env, suite_helpers)
                 else:
                     _inspect_expr_calls(st.iter, active_aliases, key_env, int_env, suite_helpers)
                 loop_key_env = dict(key_env)
                 loop_int_env = dict(int_env)
-                if isinstance(st, (ast.For, ast.AsyncFor)) and isinstance(st.target, ast.Name):
+                if isinstance(st, ast.For | ast.AsyncFor) and isinstance(st.target, ast.Name):
                     loop_key_env.pop(st.target.id, None)
                     loop_int_env.pop(st.target.id, None)
                 _analyze_stmts(st.body, active_aliases, loop_key_env, loop_int_env, suite_helpers)
@@ -611,7 +612,7 @@ def extract_python_logical_statements_with_diagnostics(
                 key_env.update(try_env)
                 continue
 
-            if isinstance(st, (ast.With, ast.AsyncWith)):
+            if isinstance(st, ast.With | ast.AsyncWith):
                 for item in st.items:
                     _inspect_expr_calls(item.context_expr, active_aliases, key_env, int_env, suite_helpers)
                 _analyze_stmts(st.body, active_aliases, key_env, int_env, suite_helpers)
@@ -1695,7 +1696,7 @@ def _extract_non_python_tainted_key_calls(
 
                         m_str_rhs = re.match(r"""^(['"`])([^'"`\r\n]{1,120})\1$""", rhs)
                         if m_str_rhs:
-                            for idx_l, vname in enumerate(lhs_names):
+                            for vname in lhs_names:
                                 str_scopes[-1][vname] = m_str_rhs.group(2)
                         elif re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", rhs):
                             r_str = _lookup_str(rhs)

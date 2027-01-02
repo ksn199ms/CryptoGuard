@@ -17,8 +17,9 @@ import os
 import re
 import socket
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import urlparse
 
 from _common import REPO_ROOT, SCHEMAS_DIR, load_json, load_yaml_or_json, parse_iso_datetime, validate_against_schema
@@ -337,7 +338,7 @@ def resolve_host_ips(
     for item in infos or ():
         if isinstance(item, str):
             cand = item
-        elif isinstance(item, (tuple, list)) and len(item) >= 5 and isinstance(item[4], (tuple, list)) and item[4]:
+        elif isinstance(item, tuple | list) and len(item) >= 5 and isinstance(item[4], tuple | list) and item[4]:
             cand = str(item[4][0])
         else:
             continue

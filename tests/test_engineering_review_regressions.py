@@ -477,9 +477,6 @@ class TestEngineeringReviewReproduction(unittest.TestCase):
             self.assertEqual(generate_sarif.validate_sarif_data(sarif_doc), [])
 
     def test_src_cli_wrapper_executes_without_name_shadowing(self) -> None:
-        import os
-        import subprocess
-
         with tempfile.TemporaryDirectory() as tmp:
             proj = Path(tmp) / "proj"
             out = Path(tmp) / "out"

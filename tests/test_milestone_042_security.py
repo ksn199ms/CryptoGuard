@@ -69,7 +69,7 @@ class TestMilestone042EvidenceLeakAndCliSafety(unittest.TestCase):
                         f"key_hex = bytes.fromhex('{canaries[2]}')",
                         f"adj = '{canaries[12]}'",
                         f"c = AES.new(b'{canaries[1]}', AES.MODE_ECB)",
-                        f'doc = """',
+                        'doc = """',
                         f"multiline {canaries[14]}",
                         f"next {canaries[15]}",
                         '"""',

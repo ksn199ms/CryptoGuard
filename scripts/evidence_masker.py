@@ -485,7 +485,7 @@ def _mask_yaml_block_scalars(text: str, *, mask_all_keys: bool) -> str:
             out.append(ln)
             i += 1
             continue
-        prefix_all, line_num_prefix, raw_key = m.group(1), m.group(2) or "", m.group(3).strip("'\"")
+        line_num_prefix, raw_key = m.group(2) or "", m.group(3).strip("'\"")
         should_mask_block = mask_all_keys or bool(_SENSITIVE_KEY_NAME_RE.search(raw_key))
         out.append(ln)
         if not should_mask_block:

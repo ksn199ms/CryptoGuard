@@ -569,7 +569,7 @@ def redact_text(text: str) -> tuple[str, int]:
 
     # 5. Quoted sensitive variable/config/JSON/XML assignments
     def _mask_quoted_assign(match: re.Match[str]) -> str:
-        prefix, quote, val = match.group(1), match.group(2), match.group(3)
+        prefix, val = match.group(1), match.group(3)
         if re.search(r"(?i)(?:algorithm|mode|cipher|kdf)\b", prefix) and is_allowed_structural_token(val):
             return match.group(0)
         return _mask_prefixed_lit(match)
@@ -705,7 +705,7 @@ def redact_object(
             k_str = str(k)
             if in_sensitive_context:
                 # Inside a sensitive container, keep sensitivity inherited unless a scalar leaf proves genuine metadata.
-                if not isinstance(v, (dict, list, tuple)) and _is_genuine_metadata_value(k_str, v):
+                if not isinstance(v, dict | list | tuple) and _is_genuine_metadata_value(k_str, v):
                     out[k] = v
                     continue
                 child_sensitive = True
@@ -717,7 +717,7 @@ def redact_object(
             out[k] = redacted_v
             total += hits
         return out, total
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list | tuple):
         total = 0
         out_items = []
         for item in value:
@@ -737,7 +737,7 @@ def redact_object(
         if in_sensitive_context:
             return REDACTED, 1
         return value, 0
-    if isinstance(value, (int, float)):
+    if isinstance(value, int | float):
         if in_sensitive_context:
             return REDACTED, 1
         return value, 0
