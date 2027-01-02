@@ -1,0 +1,96 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cryptoguard"
+version = "0.8.0"
+description = "Evidence-based cryptographic security scanner, TLS assessor, CycloneDX 1.7 CBOM & SARIF 2.1.0 generator, and Agent Skill."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+authors = [
+  { name = "CryptoGuard Contributors" }
+]
+keywords = ["cryptography", "security", "cbom", "cyclonedx", "sarif", "pqc", "tls", "static-analysis"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security :: Cryptography",
+]
+dependencies = []
+
+[project.optional-dependencies]
+yaml = ["PyYAML>=6.0.2"]
+tls-extended = ["sslyze>=6.0.0"]
+dev = [
+  "ruff==0.8.4",
+  "mypy==1.13.0",
+  "coverage==7.6.10",
+  "jsonschema==4.23.0",
+  "PyYAML>=6.0.2",
+]
+
+[project.scripts]
+cryptoguard = "cryptoguard.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ksn199ms/CryptoGuard"
+Repository = "https://github.com/ksn199ms/CryptoGuard"
+Issues = "https://github.com/ksn199ms/CryptoGuard/issues"
+
+[tool.setuptools]
+include-package-data = true
+packages = [
+  "cryptoguard",
+  "cryptoguard._bundled_scripts",
+  "cryptoguard._bundled_schemas",
+  "cryptoguard._bundled_rules",
+  "cryptoguard._bundled_rules.c",
+  "cryptoguard._bundled_rules.common",
+  "cryptoguard._bundled_rules.cpp",
+  "cryptoguard._bundled_rules.csharp",
+  "cryptoguard._bundled_rules.dart",
+  "cryptoguard._bundled_rules.go",
+  "cryptoguard._bundled_rules.java",
+  "cryptoguard._bundled_rules.javascript",
+  "cryptoguard._bundled_rules.kotlin",
+  "cryptoguard._bundled_rules.php",
+  "cryptoguard._bundled_rules.python",
+  "cryptoguard._bundled_rules.ruby",
+  "cryptoguard._bundled_rules.rust",
+  "cryptoguard._bundled_rules.swift",
+  "cryptoguard._bundled_rules.typescript",
+  "cryptoguard._bundled_templates",
+]
+
+[tool.setuptools.package-dir]
+"cryptoguard" = "src/cryptoguard"
+"cryptoguard._bundled_scripts" = "scripts"
+"cryptoguard._bundled_schemas" = "schemas"
+"cryptoguard._bundled_rules" = "rules"
+"cryptoguard._bundled_templates" = "templates"
+
+[tool.setuptools.package-data]
+"*" = ["*.json", "*.yaml", "*.yml", "*.csv", "*.md"]
+
+[tool.ruff]
+line-length = 140
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E9", "F", "B", "I", "UP"]
+ignore = ["F401", "UP007", "B023", "I001"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+check_untyped_defs = false
+warn_unused_ignores = true
+exclude = ["^tests/", "^examples/", "^benchmarks/"]
