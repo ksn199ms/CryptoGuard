@@ -217,11 +217,11 @@ class TestMilestone070Fixes(unittest.TestCase):
             self.assertEqual(res["scan_status"], "partial")
             self.assertTrue(res["parser_warnings"])
 
-    def test_l1_remediation_report_has_no_stale_machine_claims(self) -> None:
-        text = (REPO_ROOT / "CRYPTGUARD_REMEDIATION_REPORT.md").read_text(encoding="utf-8")
-        self.assertNotIn("D:\\CryptoGuard", text)
-        self.assertNotIn("uncommitted and unpushed", text)
-        self.assertNotIn("Windows Developer Mode", text)
+    def test_l1_remediation_report_removed_no_stale_machine_claims(self) -> None:
+        self.assertFalse(
+            (REPO_ROOT / "CRYPTGUARD_REMEDIATION_REPORT.md").exists(),
+            "Obsolete point-in-time CRYPTGUARD_REMEDIATION_REPORT.md must be removed.",
+        )
 
 
 if __name__ == "__main__":

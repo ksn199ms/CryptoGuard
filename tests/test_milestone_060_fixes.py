@@ -88,8 +88,8 @@ class TestMilestone060Fixes(unittest.TestCase):
                 for comp in cbom["components"]:
                     cp = comp.get("cryptoProperties") or {}
                     alg = cp.get("algorithmProperties") or {}
-                    self.assertNotIn("algorithmFamily", alg, "Invalid CycloneDX 1.6 field algorithmFamily present")
                     if comp["type"] == "cryptographic-asset" and cp.get("assetType") == "algorithm":
+                        self.assertEqual(cbom["specVersion"], "1.7")
                         prop_names = {p["name"] for p in comp.get("properties", [])}
                         self.assertIn("cses:algorithm_family", prop_names)
 

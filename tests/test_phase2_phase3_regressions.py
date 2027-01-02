@@ -60,23 +60,32 @@ class TestPhase2And3Regressions(unittest.TestCase):
                 "def ok(k, d):\n    return AESGCM(k).encrypt(secrets.token_bytes(12), d, None)\n",
                 encoding="utf-8",
             )
-            # Simulate CryptoGuard skill installed inside `.claude/skills/CryptoGuard`
-            installed = app / ".claude" / "skills" / "CryptoGuard"
-            (installed / "scripts").mkdir(parents=True)
-            (installed / "examples").mkdir(parents=True)
-            (installed / "SKILL.md").write_text("---\nname: cryptographic-security-engineering\ndescription: x\n---\n", encoding="utf-8")
-            (installed / "scripts" / "cryptoguard.py").write_text("# cli marker\n", encoding="utf-8")
-            (installed / "examples" / "bad.py").write_text(
+            # Untrusted subdirectory claiming SKILL.md + cryptoguard.py MUST NOT auto-exclude itself (Issue 1)
+            spoofed = app / ".claude" / "skills" / "CryptoGuard"
+            (spoofed / "scripts").mkdir(parents=True)
+            (spoofed / "examples").mkdir(parents=True)
+            (spoofed / "SKILL.md").write_text("---\nname: cryptographic-security-engineering\ndescription: x\n---\n", encoding="utf-8")
+            (spoofed / "scripts" / "cryptoguard.py").write_text("# cli marker\n", encoding="utf-8")
+            (spoofed / "examples" / "bad.py").write_text(
                 "from Crypto.Cipher import AES\nAES.new(b'SYNTHETIC_KEY_32_BYTES_00000000', AES.MODE_ECB)\n",
                 encoding="utf-8",
             )
 
-            res = scanner_engine.scan_target(app, assessment_id="m4-test")
-            self.assertEqual(res["scan_status"], "completed_clean")
-            self.assertEqual(res["files_scanned"], 1)
-            self.assertEqual(res["findings"], [])
-            self.assertEqual(res["skipped_files_breakdown"]["excluded_skill_dirs"], 3)
-            self.assertIn(".claude/skills/CryptoGuard", res["excluded_skill_dirs"])
+            res_default = scanner_engine.scan_target(app, assessment_id="m4-test")
+            self.assertNotEqual(res_default["scan_status"], "completed_clean")
+            self.assertTrue(any("examples/bad.py" in f["file"] for f in res_default["findings"]))
+
+            # Explicit exclusion works cleanly and discloses the exclusion
+            res_explicit = scanner_engine.scan_target(
+                app,
+                assessment_id="m4-test-explicit",
+                exclusions=[".claude/skills/CryptoGuard/"],
+            )
+            self.assertEqual(res_explicit["scan_status"], "completed_clean")
+            self.assertEqual(res_explicit["files_scanned"], 1)
+            self.assertEqual(res_explicit["findings"], [])
+            self.assertEqual(res_explicit["skipped_files_breakdown"]["excluded_by_scope"], 3)
+            self.assertTrue(any(e["path"] == ".claude/skills/CryptoGuard" for e in res_explicit["excluded_paths"]))
 
     def test_m5_multiline_java_js_and_python_calls_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -258,8 +267,9 @@ class TestPhase2And3Regressions(unittest.TestCase):
             ],
         ):
             res = tls_scanner.check_tls_endpoint("127.0.0.1", 8443, scope_data=scope, scope_schema=self.scope_schema, timeout=0.5)
-        self.assertEqual(res["scan_status"], "partial")
-        self.assertIn("SSLv3", res["unresolved_protocols"])
+        self.assertEqual(res["scan_status"], "completed_with_findings")
+        self.assertTrue(res["coverage_complete"])
+        self.assertTrue(any("SSLv3" in item for item in res["client_limitations"]))
         self.assertTrue(res["tls10_supported"])
         self.assertFalse(res["tls11_supported"])
         self.assertEqual(res["protocol_support"]["SSLv3"]["status"], "not_testable_here")
@@ -398,7 +408,8 @@ class TestPhase2And3Regressions(unittest.TestCase):
             for c in cbom["components"]
             if c["type"] == "cryptographic-asset"
         }
-        self.assertNotIn("algorithmFamily", by_name["ML-KEM-768"])
+        self.assertEqual(cbom["specVersion"], "1.7")
+        self.assertEqual(by_name["ML-KEM-768"]["algorithmFamily"], "ML-KEM")
         self.assertEqual(props_by_name["ML-KEM-768"]["cses:algorithm_family"], "ML-KEM")
         self.assertEqual(by_name["ML-KEM-768"]["nistQuantumSecurityLevel"], 3)
         self.assertEqual(props_by_name["AES-256-GCM"]["cses:algorithm_family"], "AES")
@@ -440,9 +451,10 @@ class TestPhase2And3Regressions(unittest.TestCase):
                 self.assertEqual(res["status"], "incomplete")
 
     def test_l5_and_l6_version_sync_and_no_deprecated_semgrep_action(self) -> None:
-        self.assertEqual(_common.CRYPTOGUARD_VERSION, "0.7.0")
+        self.assertEqual(_common.CRYPTOGUARD_VERSION, "0.8.0")
         changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         roadmap = (REPO_ROOT / "ROADMAP.md").read_text(encoding="utf-8")
+        self.assertIn("## [0.8.0]", changelog)
         self.assertIn("## [0.7.0] - 2026-12-24", changelog)
         self.assertIn("## [0.6.0] - 2026-12-24", changelog)
         self.assertIn("## [0.5.0] - 2026-12-24", changelog)

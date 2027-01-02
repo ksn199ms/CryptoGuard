@@ -49,15 +49,19 @@ class TestPhase1Regressions(unittest.TestCase):
                 self.assertEqual(res["files_scanned"], 1, f"Skipped project under parent {parent_name}")
                 self.assertGreaterEqual(len(res["findings"]), 1)
 
-        # Also verify an internal dist/ directory INSIDE scan root IS still excluded
+        # Verify dist/ IS scanned by default (Issue 2), and excluded only when explicitly configured
         with tempfile.TemporaryDirectory() as tmp:
             proj = Path(tmp) / "app"
             (proj / "dist").mkdir(parents=True)
             (proj / "dist" / "bundle.js").write_text("crypto.createCipher('aes-128-cbc', 'abc');\n", encoding="utf-8")
             (proj / "index.js").write_text("console.log('ok');\n", encoding="utf-8")
-            res = scanner_engine.scan_target(proj)
-            self.assertEqual(res["files_scanned"], 1)
-            self.assertEqual(res["findings"], [])
+            res_default = scanner_engine.scan_target(proj)
+            self.assertEqual(res_default["files_scanned"], 2)
+            self.assertGreaterEqual(len(res_default["findings"]), 1)
+
+            res_excluded = scanner_engine.scan_target(proj, exclusions=["dist/"])
+            self.assertEqual(res_excluded["files_scanned"], 1)
+            self.assertEqual(res_excluded["findings"], [])
 
     def test_h3_inline_secrets_and_camel_case_json_keys_never_leak(self) -> None:
         # Structured JSON key normalization test

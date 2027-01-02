@@ -50,7 +50,15 @@ class TestJavaAndExpandedRules(unittest.TestCase):
         """
         res_good = self._scan_snippet("Good.java", java_good)
         self.assertEqual(res_good["findings"], [])
-        self.assertTrue(any(c["algorithm"] == "AES-256-GCM" and c["assessment_status"] == "compliant" for c in res_good["inventory"]["components"]))
+        self.assertTrue(
+            any(
+                c["algorithm"] == "AES-GCM"
+                and c["parameters"].get("mode") == "gcm"
+                and c["assessment_status"] == "compliant"
+                for c in res_good["inventory"]["components"]
+            ),
+            res_good["inventory"]["components"],
+        )
 
     def test_jwt_fixed_iv_and_weak_keys_detected(self) -> None:
         py_code = """

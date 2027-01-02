@@ -25,7 +25,7 @@ class TestCBOMGeneration(unittest.TestCase):
         errors = _common.validate_against_schema(cbom, self.cbom_schema)
         self.assertEqual(errors, [])
         self.assertEqual(cbom["bomFormat"], "CycloneDX")
-        self.assertEqual(cbom["specVersion"], "1.6")
+        self.assertEqual(cbom["specVersion"], "1.7")
 
         props = {p["name"]: p["value"] for p in cbom["metadata"]["properties"]}
         self.assertEqual(
