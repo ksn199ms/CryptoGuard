@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: ksn199ms/CryptoGuard@v0.8.0
+      - uses: ksn199ms/CryptoGuard@v0.9.0
         with:
           target: src/
           fail-on: high
@@ -47,7 +47,7 @@ jobs:
 - `--fail-on critical` — Fail build only on critical findings.
 - `--fail-on high` — Fail build on critical and high findings (default).
 - `--fail-on confirmed` — Fail on any confirmed/verified vulnerability.
-- `--allow-needs-review` — Allow ambiguous `needs_investigation` items (strict fail-closed is the default in `0.8.0+`).
+- `--allow-needs-review` — Allow ambiguous `needs_investigation` items (strict fail-closed is the default in `0.9.0+`).
 - `--exclude <glob>` / `--respect-gitignore` — Explicit scan exclusions (disclosed in coverage reports).
 - `--baseline <file>` / `--save-baseline <file>` — Track approved baseline findings deterministically.
 - `--allow-partial` — Permit partial coverage / unrecognized extension skips in non-strict runs.

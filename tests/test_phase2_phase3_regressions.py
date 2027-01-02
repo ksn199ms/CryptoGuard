@@ -451,10 +451,11 @@ class TestPhase2And3Regressions(unittest.TestCase):
                 self.assertEqual(res["status"], "incomplete")
 
     def test_l5_and_l6_version_sync_and_no_deprecated_semgrep_action(self) -> None:
-        self.assertEqual(_common.CRYPTOGUARD_VERSION, "0.8.0")
+        self.assertEqual(_common.CRYPTOGUARD_VERSION, "0.9.0")
         changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         roadmap = (REPO_ROOT / "ROADMAP.md").read_text(encoding="utf-8")
-        self.assertIn("## [0.8.0]", changelog)
+        self.assertIn("## [0.9.0]", changelog)
+        self.assertIn("## [0.8.0] - 2026-12-28", changelog)
         self.assertIn("## [0.7.0] - 2026-12-24", changelog)
         self.assertIn("## [0.6.0] - 2026-12-24", changelog)
         self.assertIn("## [0.5.0] - 2026-12-24", changelog)

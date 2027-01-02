@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cryptoguard"
-version = "0.8.0"
+version = "0.9.0"
 description = "Evidence-based cryptographic security scanner, TLS assessor, CycloneDX 1.7 CBOM & SARIF 2.1.0 generator, and Agent Skill."
 readme = "README.md"
 license = "Apache-2.0"

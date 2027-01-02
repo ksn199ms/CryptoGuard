@@ -5,13 +5,13 @@
   "serialNumber": "urn:uuid:d6485f4c-a768-534c-b1e8-533ffafe9eb3",
   "version": 1,
   "metadata": {
-    "timestamp": "2027-01-02T16:57:57Z",
+    "timestamp": "2027-01-02T17:04:54Z",
     "tools": {
       "components": [
         {
           "type": "application",
           "name": "cryptoguard",
-          "version": "0.8.0"
+          "version": "0.9.0"
         }
       ]
     },

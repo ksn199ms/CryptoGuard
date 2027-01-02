@@ -39,7 +39,7 @@ TEMPLATES_DIR = (
     if (REPO_ROOT / "templates").is_dir()
     else (_PKG_BASE / "_bundled_templates" if (_PKG_BASE / "_bundled_templates").is_dir() else REPO_ROOT / "templates")
 )
-CRYPTOGUARD_VERSION = "0.8.0"
+CRYPTOGUARD_VERSION = "0.9.0"
 
 
 def utc_now_iso() -> str:

@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.8.0] - 2027-01-02
+## [0.9.0] - 2027-01-02
 
 ### Security Remediation, Architecture & Packaging Upgrade
 
@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Installable Python Package (`pyproject.toml`, `src/cryptoguard/`):** Added wheel/CLI packaging (`cryptoguard` entrypoint via `importlib.util.spec_from_file_location`, `_bundled_*` data directories, and `CRYPTOGUARD_ASSET_ROOT` resolution) verified outside the repository root.
 - **SARIF 2.1.0 Export (`scripts/generate_sarif.py`):** Added `findings.sarif` export in `ci`/`scan` plus standalone `cryptoguard sarif` subcommand and structural validation (`validate_sarif_data`).
 - **Modular Refactoring & GitHub Action (`action.yml`):** Decomposed oversized functions (`classify_algorithm`, `build_rule_registry`, `scan_target`), added reusable composite GitHub Action (`action.yml`), hardened `.github/workflows/test.yml` (expanded Ruff, mypy, 82% coverage floor, CycloneDX 1.7 + SARIF 2.1.0 schema checks, outside-repo wheel CLI test), and removed obsolete point-in-time `CRYPTGUARD_REMEDIATION_REPORT.md`.
+
+## [0.8.0] - 2026-12-28
 
 ### Security & Accuracy Remediation (Hardening Audit)
 - **Fail-Closed Evidence Masking & Nested Context Redaction (`Finding 1`, `Finding 4`):**
