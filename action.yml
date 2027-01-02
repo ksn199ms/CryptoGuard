@@ -1,0 +1,117 @@
+name: "CryptoGuard Security Audit"
+description: "Run CryptoGuard cryptographic & secret scanning, CI policy gating, CBOM (CycloneDX 1.7), and SARIF 2.1.0 reporting."
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  target:
+    description: "Repository file or directory path to scan."
+    required: false
+    default: "."
+  fail-on:
+    description: "Severity threshold for failing CI (critical, high, medium, low, confirmed, any, none)."
+    required: false
+    default: "high"
+  scope:
+    description: "Optional path to an external authorized scope manifest YAML/JSON."
+    required: false
+    default: ""
+  output-dir:
+    description: "Directory where findings, CBOM, SARIF, HTML, CSV, and Markdown reports are written."
+    required: false
+    default: "cryptoguard-reports"
+  exclude:
+    description: "Optional newline- or comma-separated path/glob exclusions."
+    required: false
+    default: ""
+  baseline:
+    description: "Optional path to a CryptoGuard baseline JSON manifest."
+    required: false
+    default: ""
+  respect-gitignore:
+    description: "Honor top-level .gitignore exclusions (disclosed in coverage; triggers partial unless allow-partial is set)."
+    required: false
+    default: "false"
+  allow-partial:
+    description: "Allow partial scans (e.g., unsupported extensions or skipped files) without exit code 2."
+    required: false
+    default: "false"
+  allow-needs-review:
+    description: "Explicitly allow manual-review findings without failing CI (strict review is enabled by default)."
+    required: false
+    default: "false"
+  python-version:
+    description: "Python version to provision on the runner."
+    required: false
+    default: "3.12"
+
+outputs:
+  sarif-file:
+    description: "Path to generated SARIF 2.1.0 report."
+    value: ${{ steps.run-cg.outputs.sarif_file }}
+  cbom-file:
+    description: "Path to generated CycloneDX 1.7 CBOM JSON."
+    value: ${{ steps.run-cg.outputs.cbom_file }}
+  report-file:
+    description: "Path to generated Markdown security report."
+    value: ${{ steps.run-cg.outputs.report_file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Run CryptoGuard CI Gate
+      id: run-cg
+      shell: bash
+      env:
+        CG_ACTION_PATH: ${{ github.action_path }}
+        CG_TARGET: ${{ inputs.target }}
+        CG_FAIL_ON: ${{ inputs.fail-on }}
+        CG_SCOPE: ${{ inputs.scope }}
+        CG_OUT_DIR: ${{ inputs.output-dir }}
+        CG_EXCLUDE: ${{ inputs.exclude }}
+        CG_BASELINE: ${{ inputs.baseline }}
+        CG_RESPECT_GITIGNORE: ${{ inputs.respect-gitignore }}
+        CG_ALLOW_PARTIAL: ${{ inputs.allow-partial }}
+        CG_ALLOW_REVIEW: ${{ inputs.allow-needs-review }}
+      run: |
+        set -uo pipefail
+        args=("ci" "$CG_TARGET" "--fail-on" "$CG_FAIL_ON" "--output-dir" "$CG_OUT_DIR")
+        if [ -n "$CG_SCOPE" ]; then
+          args+=("--scope" "$CG_SCOPE")
+        fi
+        if [ -n "$CG_BASELINE" ]; then
+          args+=("--baseline" "$CG_BASELINE")
+        fi
+        if [ "$CG_RESPECT_GITIGNORE" = "true" ]; then
+          args+=("--respect-gitignore")
+        fi
+        if [ "$CG_ALLOW_PARTIAL" = "true" ]; then
+          args+=("--allow-partial")
+        fi
+        if [ "$CG_ALLOW_REVIEW" = "true" ]; then
+          args+=("--allow-needs-review")
+        fi
+        if [ -n "$CG_EXCLUDE" ]; then
+          IFS=$',\n' read -ra excl_items <<< "$CG_EXCLUDE"
+          for item in "${excl_items[@]}"; do
+            trimmed="$(echo "$item" | xargs)"
+            if [ -n "$trimmed" ]; then
+              args+=("--exclude" "$trimmed")
+            fi
+          done
+        fi
+        rc=0
+        python "$CG_ACTION_PATH/scripts/cryptoguard.py" "${args[@]}" || rc=$?
+        echo "sarif_file=${CG_OUT_DIR}/findings.sarif" >> "$GITHUB_OUTPUT"
+        echo "cbom_file=${CG_OUT_DIR}/cbom.json" >> "$GITHUB_OUTPUT"
+        echo "report_file=${CG_OUT_DIR}/security-report.md" >> "$GITHUB_OUTPUT"
+        if [ -d "$CG_OUT_DIR" ]; then
+          python "$CG_ACTION_PATH/scripts/redact_sensitive_output.py" --check --input "$CG_OUT_DIR" || exit 1
+        fi
+        exit "$rc"

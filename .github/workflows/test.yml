@@ -40,22 +40,64 @@ jobs:
       - name: Run Independent Benchmark Gate
         run: python scripts/run_benchmark.py --json
 
-      - name: Lint, Coverage, and CycloneDX 1.6 Official Schema Check (Python 3.12)
+      - name: Lint, Typecheck, Coverage, Wheel Packaging, CycloneDX 1.7 & SARIF 2.1.0 Check (Python 3.12)
         if: matrix.python-version == '3.12'
         run: |
           python -m pip install --upgrade pip
-          pip install "ruff==0.8.4" "coverage==7.6.10" "jsonschema==4.23.0"
-          ruff check --select E9,F63,F7,F82 scripts tests
+          pip install "ruff==0.8.4" "mypy==1.13.0" "coverage==7.6.10" "jsonschema==4.23.0" "setuptools>=68.0"
+          ruff check scripts tests src
+          mypy scripts src
           coverage run --source=scripts -m unittest discover -s tests -q
-          coverage report --skip-covered -m
-          python -c "import json, urllib.request, jsonschema; s=json.loads(urllib.request.urlopen('https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema/bom-1.6.schema.json', timeout=20).read()); v=jsonschema.Draft7Validator(s); [v.validate(json.load(open(p, encoding='utf-8'))) for p in ('examples/sample-inventory/sample-cbom.json', 'templates/cbom-template.json')]; print('OFFICIAL CYCLONEDX 1.6 SCHEMA VALIDATION PASSED')"
+          coverage report --skip-covered --fail-under=82 -m
+          python -c "
+          import json, urllib.request, jsonschema
+          from referencing import Registry, Resource
+          base = 'https://raw.githubusercontent.com/CycloneDX/specification/1.7/schema/'
+          def retrieve(uri):
+              name = uri.rsplit('/', 1)[-1]
+              url = uri if uri.startswith('http') else base + name
+              return Resource.from_contents(json.loads(urllib.request.urlopen(url, timeout=20).read()))
+          bom_schema = json.loads(urllib.request.urlopen(base + 'bom-1.7.schema.json', timeout=20).read())
+          reg = Registry(retrieve=retrieve)
+          v = jsonschema.Draft7Validator(bom_schema, registry=reg)
+          for p in ('examples/sample-inventory/sample-cbom.json', 'templates/cbom-template.json'):
+              v.validate(json.load(open(p, encoding='utf-8')))
+          print('OFFICIAL CYCLONEDX 1.7 SCHEMA VALIDATION PASSED')
+          sarif_url = 'https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json'
+          sarif_schema = json.loads(urllib.request.urlopen(sarif_url, timeout=20).read())
+          sv = jsonschema.Draft7Validator(sarif_schema)
+          import sys; sys.path.insert(0, 'scripts')
+          import generate_sarif
+          fdoc = json.load(open('examples/sample-findings/normalized-findings.json', encoding='utf-8'))
+          sarif_doc = generate_sarif.build_sarif_from_findings(fdoc)
+          sv.validate(sarif_doc)
+          assert not generate_sarif.validate_sarif_data(sarif_doc)
+          print('OFFICIAL SARIF 2.1.0 SCHEMA VALIDATION PASSED')
+          "
+          python -c "
+          import subprocess, sys, tempfile
+          from pathlib import Path
+          with tempfile.TemporaryDirectory() as tmp:
+              t = Path(tmp)
+              site = t / 'site'
+              proj = t / 'proj'
+              out = t / 'out'
+              proj.mkdir()
+              (proj / 'safe.py').write_text('import hashlib\ndigest = hashlib.sha256(b\"ok\").hexdigest()\n', encoding='utf-8')
+              subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-build-isolation', '--no-deps', '--target', str(site), '.'], check=True)
+              import os
+              env = {**os.environ, 'PYTHONPATH': str(site), 'PATH': str(site / 'bin') + os.pathsep + os.environ.get('PATH', '')}
+              subprocess.run([str(site / 'bin' / 'cryptoguard'), 'ci', str(proj), '--output-dir', str(out)], cwd=str(t), env=env, check=True)
+              assert (out / 'findings.sarif').is_file()
+              assert (out / 'cbom.json').is_file()
+              print('OUTSIDE-REPO WHEEL CLI TEST PASSED')
+          "
 
       - name: Run CryptoGuard CI Self-Check and Leak Gate on Safe Sample Corpus
         run: |
           python scripts/cryptoguard.py ci examples/sample-secure-code --fail-on high --output-dir /tmp/cg-ci-check
-          for f in /tmp/cg-ci-check/*.json /tmp/cg-ci-check/*.csv /tmp/cg-ci-check/*.md /tmp/cg-ci-check/*.html; do
-            python scripts/redact_sensitive_output.py --check --input "$f"
-          done
+          python scripts/redact_sensitive_output.py --check --input /tmp/cg-ci-check
+          python -c "import json, sys; sys.path.insert(0, 'scripts'); import generate_sarif; errs = generate_sarif.validate_sarif_data(json.load(open('/tmp/cg-ci-check/findings.sarif', encoding='utf-8'))); assert not errs, errs"
 
       - name: Check Sample Artifacts for Secret Leakage
         run: |
