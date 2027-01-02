@@ -48,8 +48,8 @@ def _evaluate_ci_policy(
         if allow_needs_review is True:
             raise ValueError("Contradictory CI policy: --fail-on any cannot be combined with --allow-needs-review.")
         # `any` evaluates ALL findings regardless of severity or verification status
-        failing_ids = [f["finding_id"] for f in findings]
-        return len(failing_ids) > 0, failing_ids
+        any_failing_ids = [f["finding_id"] for f in findings]
+        return len(any_failing_ids) > 0, any_failing_ids
 
     if fail_on == "confirmed" and allow_needs_review is False:
         raise ValueError("Contradictory CI policy: --fail-on confirmed cannot be combined with --strict-review.")
@@ -177,7 +177,7 @@ def _run_scan_command(args: argparse.Namespace, *, ci_mode: bool = False) -> int
                     permission_result=perm_result,
                 )
             return 2
-        exclusions = list((scope_data.get("exclusions") or {}).get("paths", []))
+        exclusions = list(((scope_data or {}).get("exclusions") or {}).get("paths", []))
 
     baseline_doc: dict[str, Any] | None = None
     if getattr(args, "baseline", None):

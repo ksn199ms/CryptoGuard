@@ -178,7 +178,7 @@ def _normalize_host(raw_host: str, *, allow_wildcard: bool = False) -> str:
     return lowered
 
 
-def _validate_port_value(port: int) -> int:
+def _validate_port_value(port: Any) -> int:
     if isinstance(port, bool) or not isinstance(port, int) or port < 1 or port > 65535:
         raise ValueError(f"Invalid port {port!r}; expected integer 1..65535.")
     return port

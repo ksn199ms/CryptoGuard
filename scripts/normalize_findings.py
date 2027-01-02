@@ -27,6 +27,16 @@ from evidence_masker import mask_source_evidence
 from redact_sensitive_output import redact_context_snippet, redact_object, redact_secret_line_literals, redact_text
 
 
+def _as_dict(val: Any) -> dict[str, Any]:
+    """Return val narrowed to dict[str, Any], or an empty dict."""
+    return val if isinstance(val, dict) else {}
+
+
+def _as_list(val: Any) -> list[Any]:
+    """Return val narrowed to list[Any], or an empty list."""
+    return val if isinstance(val, list) else []
+
+
 _SEVERITY_MAP = {
     "error": "high",
     "critical": "critical",
@@ -361,19 +371,20 @@ def adapt_semgrep(
         if not isinstance(res, dict):
             scanner_errors.append(f"Malformed Semgrep result entry at index {idx - 1}.")
             continue
-        extra = res.get("extra") if isinstance(res.get("extra"), dict) else {}
-        meta = extra.get("metadata") if isinstance(extra.get("metadata"), dict) else {}
+        extra = _as_dict(res.get("extra"))
+        meta = _as_dict(extra.get("metadata"))
         raw_sev = str(extra.get("severity", "WARNING")).lower()
         sev = _SEVERITY_MAP.get(raw_sev, "medium")
-        if meta.get("crypto_severity") in _BUSINESS_PRIORITY_FOR_SEVERITY:
-            sev = meta["crypto_severity"]
+        meta_sev = str(meta.get("crypto_severity") or "")
+        if meta_sev in _BUSINESS_PRIORITY_FOR_SEVERITY:
+            sev = meta_sev
         conf = str(meta.get("confidence", "medium")).lower()
         if conf not in _ALLOWED_CONFIDENCES:
             conf = "medium"
         rule_id = str(res.get("check_id", f"semgrep-rule-{idx}"))
         file_path = str(res.get("path", "unknown"))
-        start_obj = res.get("start") if isinstance(res.get("start"), dict) else {}
-        end_obj = res.get("end") if isinstance(res.get("end"), dict) else {}
+        start_obj = _as_dict(res.get("start"))
+        end_obj = _as_dict(res.get("end"))
         line = _safe_int(start_obj.get("line", 0), 0)
         end_line = _safe_int(end_obj.get("line", line), line)
         tool_lines = str(extra.get("lines") or "")
@@ -474,16 +485,18 @@ def adapt_sarif(
             scanner_errors.append("Malformed SARIF run entry (expected object).")
             continue
         tool_obj = run.get("tool")
-        driver = tool_obj.get("driver") if isinstance(tool_obj, dict) else None
-        if not isinstance(tool_obj, dict) or not isinstance(driver, dict):
+        driver_raw = tool_obj.get("driver") if isinstance(tool_obj, dict) else None
+        if not isinstance(tool_obj, dict) or not isinstance(driver_raw, dict):
             scanner_errors.append("SARIF run entry missing valid 'tool.driver' metadata.")
-            driver = {}
+            driver: dict[str, Any] = {}
+        else:
+            driver = driver_raw
         tool_name = str(driver.get("name") or "sarif-tool")
         tool_versions[tool_name] = str(driver.get("semanticVersion") or driver.get("version") or "unknown")
-        raw_rules = driver.get("rules") if isinstance(driver.get("rules"), list) else []
-        rules_by_id = {str(r.get("id")): r for r in raw_rules if isinstance(r, dict) and r.get("id")}
+        raw_rules = _as_list(driver.get("rules"))
+        rules_by_id: dict[str, dict[str, Any]] = {str(r.get("id")): r for r in raw_rules if isinstance(r, dict) and r.get("id")}
 
-        for inv in run.get("invocations") if isinstance(run.get("invocations"), list) else []:
+        for inv in _as_list(run.get("invocations")):
             if isinstance(inv, dict) and inv.get("executionSuccessful") is False:
                 scanner_errors.append(f"SARIF invocation reported executionSuccessful=false for {tool_name}.")
 
@@ -501,19 +514,19 @@ def adapt_sarif(
                 continue
             counter += 1
             rule_id = str(res.get("ruleId") or f"sarif-rule-{counter}")
-            rule_meta = rules_by_id.get(rule_id) if isinstance(rules_by_id.get(rule_id), dict) else {}
+            rule_meta = _as_dict(rules_by_id.get(rule_id))
             level = str(res.get("level", "warning")).lower()
             sev = _SEVERITY_MAP.get(level, "medium")
 
-            locs = res.get("locations") if isinstance(res.get("locations"), list) else []
-            first_loc = locs[0] if locs and isinstance(locs[0], dict) else {}
-            phys = first_loc.get("physicalLocation") if isinstance(first_loc.get("physicalLocation"), dict) else {}
-            art = phys.get("artifactLocation") if isinstance(phys.get("artifactLocation"), dict) else {}
+            locs = _as_list(res.get("locations"))
+            first_loc = _as_dict(locs[0]) if locs else {}
+            phys = _as_dict(first_loc.get("physicalLocation"))
+            art = _as_dict(phys.get("artifactLocation"))
             file_path = str(art.get("uri") or "unknown")
-            region = phys.get("region") if isinstance(phys.get("region"), dict) else {}
+            region = _as_dict(phys.get("region"))
             line = _safe_int(region.get("startLine", 0), 0)
             end_line = _safe_int(region.get("endLine", line), line)
-            snip_obj = region.get("snippet") if isinstance(region.get("snippet"), dict) else {}
+            snip_obj = _as_dict(region.get("snippet"))
             tool_lines = str(snip_obj.get("text") or "")
             snippet, _ = _reconstruct_snippet_from_disk(
                 file_path=file_path,
@@ -525,21 +538,21 @@ def adapt_sarif(
             )
             if snippet == "(line not captured)" and not tool_lines:
                 snippet = "(no SARIF snippet)"
-            msg_obj = res.get("message") if isinstance(res.get("message"), dict) else {}
+            msg_obj = _as_dict(res.get("message"))
             msg_raw = str(msg_obj.get("text") or "Cryptographic finding reported in SARIF.")
             msg, _ = redact_text(msg_raw)
-            short_desc = rule_meta.get("shortDescription") if isinstance(rule_meta.get("shortDescription"), dict) else {}
+            short_desc = _as_dict(rule_meta.get("shortDescription"))
             title = str(short_desc.get("text") or rule_id)
-            props = res.get("properties") if isinstance(res.get("properties"), dict) else {}
+            props = _as_dict(res.get("properties"))
             redacted_props, _ = redact_object(props)
 
             raw_cls = str(redacted_props.get("classification", "suspected_pattern"))
             classification = raw_cls if raw_cls in _ALLOWED_CLASSIFICATIONS else "suspected_pattern"
             raw_conf = str(redacted_props.get("confidence", "medium")).lower()
             confidence = raw_conf if raw_conf in _ALLOWED_CONFIDENCES else "medium"
-            help_obj = rule_meta.get("help") if isinstance(rule_meta.get("help"), dict) else {}
-            rm_props = rule_meta.get("properties") if isinstance(rule_meta.get("properties"), dict) else {}
-            tags = rm_props.get("tags") if isinstance(rm_props.get("tags"), list) else []
+            help_obj = _as_dict(rule_meta.get("help"))
+            rm_props = _as_dict(rule_meta.get("properties"))
+            tags = _as_list(rm_props.get("tags"))
 
             findings.append(
                 _make_finding(
@@ -623,7 +636,7 @@ def adapt_sslyze(
             scanner_errors.append("Malformed SSLyze server_scan_results entry (expected object).")
             failed_checks += 1
             continue
-        loc = srv.get("server_location") if isinstance(srv.get("server_location"), dict) else {}
+        loc = _as_dict(srv.get("server_location"))
         host = str(loc.get("hostname", "unknown"))
         port = _safe_int(loc.get("port", 443), 443) or 443
         endpoint = f"{host}:{port}"

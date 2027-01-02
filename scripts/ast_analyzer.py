@@ -1084,6 +1084,8 @@ def strip_js_ts_jsx_comments(source: str, *, allow_jsx: bool = True) -> tuple[st
 
 def strip_comments_with_diagnostics(source: str, language: str) -> tuple[str, list[str], bool]:
     """Strip language comments while preserving 1:1 line count and surfacing malformed/unterminated blocks."""
+    warnings: list[str] = []
+    malformed = False
     if language in ("env", "yaml", "key", "json"):
         if language == "yaml":
             return "\n".join(re.sub(r"(?<!\S)#.*$", "", ln) for ln in source.splitlines()), [], False
@@ -1097,8 +1099,6 @@ def strip_comments_with_diagnostics(source: str, language: str) -> tuple[str, li
         chars = list(source)
         n = len(chars)
         i = 0
-        malformed = False
-        warnings: list[str] = []
         while i < n:
             if source.startswith("<!--", i):
                 end_pos = source.find("-->", i + 4)
@@ -1117,8 +1117,6 @@ def strip_comments_with_diagnostics(source: str, language: str) -> tuple[str, li
     if language == "python":
         # Use stdlib tokenize + AST docstring spans so `#` inside triple-quoted strings stays intact while real comments/docstrings are cleanly handled (M-5)
         lines_buf = [list(ln) for ln in source.splitlines()]
-        warnings: list[str] = []
-        malformed = False
         try:
             for tok in tokenize.generate_tokens(io.StringIO(source).readline):
                 if tok.type == tokenize.COMMENT:
@@ -1214,8 +1212,6 @@ def strip_comments_with_diagnostics(source: str, language: str) -> tuple[str, li
     n = len(chars)
     i = 0
     in_sq = in_dq = in_bt = False
-    malformed = False
-    warnings: list[str] = []
     while i < n:
         ch = chars[i]
         nxt = chars[i + 1] if i + 1 < n else ""
@@ -1603,10 +1599,10 @@ def _extract_non_python_tainted_key_calls(
 
         # Track assignments (including chained assignments `a = b = expr` and variable copies `k2 = k1`)
         if not fn_m and "=" in rewritten and not rewritten.lstrip().startswith(("if ", "if(", "for ", "for(", "while ", "while(", "return ")):
-            am = assign_stmt_re.match(rewritten)
-            if am:
-                decl_kw = am.group(1)
-                body_expr = am.group(2).strip()
+            assign_m = assign_stmt_re.match(rewritten)
+            if assign_m:
+                decl_kw = assign_m.group(1)
+                body_expr = assign_m.group(2).strip()
                 # Split top-level `lhs1 = lhs2 = rhs` outside quotes/brackets/==/!=
                 segments: list[str] = []
                 cur: list[str] = []

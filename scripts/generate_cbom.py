@@ -179,7 +179,7 @@ def validate_against_official_cyclonedx_schema(cbom: dict[str, Any], schema_path
     if schema_path is None or not schema_path.is_file():
         return []
     try:
-        import jsonschema  # type: ignore
+        import jsonschema
     except ImportError:
         return []
     official_schema = load_json(schema_path)
