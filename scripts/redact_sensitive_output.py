@@ -63,9 +63,28 @@ _KNOWN_TOKEN_RE = re.compile(
 )
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b")
 _AUTH_HEADER_RE = re.compile(
-    r"(?i)(authorization\s*[:=]\s*['\"]?(?:bearer|basic|token)\s+)([A-Za-z0-9._~+/=-]{6,})"
+    r"(?i)(authorization\s*[:=]\s*['\"]?(?:bearer|basic|token|apikey)\s+)([A-Za-z0-9._~+/=-]{4,})"
 )
-_BEARER_INLINE_RE = re.compile(r"(?i)\b(bearer\s+)([A-Za-z0-9._~+/=-]{12,})\b")
+_CURL_HEADER_FLAG_RE = re.compile(
+    r"""(?i)(-H\s+['"]?(?:authorization|x-api-key|x-auth-token|x-access-token|api-key|cookie|proxy-authorization)\s*:\s*(?:(?:Bearer|Basic|Token|ApiKey)\s+)?)([^'"\r\n]{4,}?)(['"]?(?:\s|$))"""
+)
+_MYSQL_CLI_PASS_RE = re.compile(
+    r"""(?i)\b(mysql(?:dump)?\b[^\r\n;|&]{0,160}?\s)(--password\s*=\s*|--password\s+|-p(?![ \t]*\d+\b)(?:[ \t]+)?)(['"]?)([^\s'"`;|&]{2,})\3"""
+)
+_GENERIC_CLI_SECRET_FLAG_RE = re.compile(
+    r"""(?i)(--(?:password|passwd|secret|token|api[-_]?key|access[-_]?token|client[-_]?secret)(?:=|[ \t]+))(['"]?)([^\s'"`;|&]{3,})\2"""
+)
+_PROSE_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "been", "by", "config", "detected", "else",
+    "exposed", "file", "files", "for", "found", "from", "hardcoded", "header", "headers",
+    "in", "into", "is", "it", "leaked", "missing", "must", "not", "of", "on", "or", "plaintext",
+    "required", "should", "that", "the", "this", "to", "used", "using", "value", "values",
+    "was", "when", "where", "which", "with", "within", "without",
+}
+_PROSE_CRED_RE = re.compile(
+    r"""(?i)\b((?:(?:secret|api|jwt|auth|access|refresh|session|database|db|signing|encryption|bearer|private|client|master|hardcoded|hard-coded)\s+)*(?:password|passwd|passphrase|secret|token|api[-_ ]?key|credential|key)\s+(?:(?:is|was|value)\s+)?)(['"]?)([A-Za-z0-9._~+/=-]{5,})\2"""
+)
+_BEARER_INLINE_RE = re.compile(r"(?i)\b(bearer\s+)([A-Za-z0-9._~+/=-]{6,})\b")
 
 _ENV_CRED_SUFFIX_RE = (
     r"(?:PASSWORD|PASSWD|PASS|SECRET|API_?KEY|ACCESS_TOKEN|REFRESH_TOKEN|AUTH_TOKEN|"
@@ -399,7 +418,7 @@ def redact_secret_line_literals(line: str) -> str:
         prefix, quote, inner = match.group(1), match.group(2), match.group(3)
         if not inner or inner.startswith("[REDACTED") or "://[REDACTED]" in inner or ":[REDACTED]@" in inner:
             return match.group(0)
-        if inner.upper() in ("HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "ES256", "ES384", "EDDSA", "SHA256", "SHA-256", "SHA1", "SHA512", "MD5", "AES", "UTF-8", "UTF8"):
+        if inner.upper() in ("NONE", "HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "ES256", "ES384", "EDDSA", "SHA256", "SHA-256", "SHA1", "SHA512", "MD5", "AES", "UTF-8", "UTF8") or is_allowed_structural_token(inner):
             return match.group(0)
         return f"{prefix}{quote}{REDACTED}{quote}"
 
@@ -465,10 +484,57 @@ def redact_text(text: str) -> tuple[str, int]:
     result = _URI_CRED_RE.sub(_mask_uri, result)
     result = _QUERY_TOKEN_RE.sub(_mask_query_param, result)
 
-    # 3. Known cloud/service token prefixes, JWTs & auth headers
+    # 3. Known cloud/service token prefixes, JWTs, HTTP headers, CLI DB passwords & prose credentials
     result = _subn(_KNOWN_TOKEN_RE, "[REDACTED_TOKEN]", result)
     result = _subn(_JWT_RE, "[REDACTED_JWT]", result)
     result = _subn(_AUTH_HEADER_RE, r"\1[REDACTED_CREDENTIAL]", result)
+
+    def _mask_curl_hdr(match: re.Match[str]) -> str:
+        nonlocal count
+        val = match.group(2).strip()
+        if not val or val.startswith("[REDACTED"):
+            return match.group(0)
+        count += 1
+        return f"{match.group(1)}{REDACTED}{match.group(3)}"
+
+    def _mask_mysql_pw(match: re.Match[str]) -> str:
+        nonlocal count
+        val = match.group(4)
+        if val.startswith("[REDACTED"):
+            return match.group(0)
+        count += 1
+        return f"{match.group(1)}{match.group(2)}{match.group(3)}{REDACTED}{match.group(3)}"
+
+    def _mask_cli_flag(match: re.Match[str]) -> str:
+        nonlocal count
+        val = match.group(3)
+        if val.startswith("[REDACTED") or is_allowed_structural_token(val):
+            return match.group(0)
+        count += 1
+        return f"{match.group(1)}{match.group(2)}{REDACTED}{match.group(2)}"
+
+    def _mask_prose_cred(match: re.Match[str]) -> str:
+        nonlocal count
+        prefix, quote, tok = match.group(1), match.group(2), match.group(3)
+        low = tok.lower()
+        if tok.startswith("[REDACTED") or low in _PROSE_STOPWORDS or is_allowed_structural_token(tok):
+            return match.group(0)
+        if not quote:
+            # Unquoted prose tokens must look like a real token/secret (digits, underscores, mixed case, or >=12 non-plain-word chars)
+            has_digit = any(c.isdigit() for c in tok)
+            has_underscore = "_" in tok
+            has_mixed = any(c.isupper() for c in tok) and any(c.islower() for c in tok)
+            if not (has_digit or has_underscore or has_mixed):
+                return match.group(0)
+            # Ignore plain English capitalized words at start/middle unless digits/underscores or CamelCase
+            if not (has_digit or has_underscore) and re.fullmatch(r"[A-Z][a-z]+", tok):
+                return match.group(0)
+        count += 1
+        return f"{prefix}{quote}{REDACTED}{quote}"
+
+    result = _CURL_HEADER_FLAG_RE.sub(_mask_curl_hdr, result)
+    result = _MYSQL_CLI_PASS_RE.sub(_mask_mysql_pw, result)
+    result = _GENERIC_CLI_SECRET_FLAG_RE.sub(_mask_cli_flag, result)
 
     def _mask_bearer(match: re.Match[str]) -> str:
         nonlocal count
@@ -502,8 +568,15 @@ def redact_text(text: str) -> tuple[str, int]:
     result = _KEYWORD_SECRET_ARG_RE.sub(_mask_prefixed_lit, result)
 
     # 5. Quoted sensitive variable/config/JSON/XML assignments
-    result = _QUOTED_ASSIGN_RE.sub(_mask_prefixed_lit, result)
+    def _mask_quoted_assign(match: re.Match[str]) -> str:
+        prefix, quote, val = match.group(1), match.group(2), match.group(3)
+        if re.search(r"(?i)(?:algorithm|mode|cipher|kdf)\b", prefix) and is_allowed_structural_token(val):
+            return match.group(0)
+        return _mask_prefixed_lit(match)
+
+    result = _QUOTED_ASSIGN_RE.sub(_mask_quoted_assign, result)
     result = _XML_SECRET_TAG_RE.sub(_mask_xml_secret, result)
+    result = _PROSE_CRED_RE.sub(_mask_prose_cred, result)
 
     # 6. Unquoted .env / YAML / Docker ENV assignments (including punctuation-containing values like my(secret)pass & foo;bar)
     def _mask_unquoted(match: re.Match[str]) -> str:
@@ -723,6 +796,44 @@ def main(argv: list[str] | None = None) -> int:
                     file=sys.stderr,
                 )
                 return 2
+
+    if not args.input.exists():
+        print(f"ERROR: Input path does not exist: {args.input}", file=sys.stderr)
+        return 2
+
+    if args.check:
+        import html as _html
+
+        targets = [args.input] if args.input.is_file() else sorted(
+            p for p in args.input.rglob("*")
+            if p.is_file() and p.suffix.lower() in (".json", ".sarif", ".csv", ".md", ".html", ".htm", ".txt")
+        )
+        total_hits = 0
+        flagged_files: list[tuple[Path, int]] = []
+        for path in targets:
+            text_data = path.read_text(encoding="utf-8", errors="replace")
+            if path.suffix.lower() in (".json", ".sarif"):
+                try:
+                    parsed = json.loads(text_data)
+                    _, hits = redact_object(parsed)
+                except json.JSONDecodeError:
+                    _, hits = redact_text(text_data)
+            elif path.suffix.lower() in (".html", ".htm"):
+                _, hits = redact_text(_html.unescape(text_data))
+            else:
+                _, hits = redact_text(text_data)
+            if hits > 0:
+                total_hits += hits
+                flagged_files.append((path, hits))
+        if flagged_files:
+            summary = ", ".join(f"{p} ({c})" for p, c in flagged_files)
+            print(f"FAIL: detected {total_hits} sensitive pattern(s) across {summary} (values suppressed).")
+            return 1
+        print(
+            f"OK (best-effort pattern check): no known sensitive patterns detected in {args.input}. "
+            "Verify arbitrary high-entropy secrets independently."
+        )
+        return 0
 
     if not args.input.is_file():
         print(f"ERROR: Input file does not exist: {args.input}", file=sys.stderr)

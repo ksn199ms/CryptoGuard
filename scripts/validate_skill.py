@@ -88,7 +88,14 @@ def validate_skill_repo(root: Path) -> list[str]:
 
     # Validate all JSON and YAML files parse cleanly
     for path in sorted(root.rglob("*")):
-        if not path.is_file() or any(part in (".git", "__pycache__", ".venv") for part in path.parts):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(root).parts
+        if any(
+            part in (".git", "__pycache__", ".venv", ".mypy_cache", ".ruff_cache", ".pytest_cache", "build", "dist")
+            or part.endswith(".egg-info")
+            for part in rel_parts
+        ):
             continue
         suffix = path.suffix.lower()
         rel = path.relative_to(root).as_posix()

@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from _common import REPO_ROOT, load_json, save_json, utc_now_iso, validate_against_schema
+from _common import REPO_ROOT, SCHEMAS_DIR, load_json, save_json, utc_now_iso, validate_against_schema
 from crypto_classifier import classify_algorithm
 from evidence_masker import mask_source_evidence
 from redact_sensitive_output import redact_context_snippet, redact_object, redact_secret_line_literals, redact_text
@@ -122,9 +122,14 @@ def _make_finding(
         or safe_evidence in ("(no snippet recorded)", "(no SARIF snippet)", "(line not captured)")
     ):
         safe_evidence = mask_source_evidence(safe_evidence)
+    title_clean, _ = redact_text(title if len(title.strip()) >= 3 else f"Finding {finding_id}")
+    rationale_clean, _ = redact_text(assessment_rationale if len(assessment_rationale.strip()) >= 5 else "Normalized scanner finding.")
+    fix_clean, _ = redact_text(recommended_fix if len(recommended_fix.strip()) >= 3 else "Review and remediate per algorithm guidelines.")
+    safer_clean, _ = redact_text(safer_example if len(safer_example.strip()) >= 3 else "Use standardized AEAD / CSPRNG / Argon2id.")
+    why_redacted, _ = redact_text(why_clean)
     return {
         "finding_id": finding_id,
-        "title": title if len(title.strip()) >= 3 else f"Finding {finding_id}",
+        "title": title_clean,
         "classification": eff_cls,
         "verification_status": verification_status,
         "file": file_path or "unknown",
@@ -132,18 +137,18 @@ def _make_finding(
         "symbol": symbol,
         "detected_implementation": detected_implementation or "unknown",
         "algorithm": algorithm or "unknown",
-        "why_it_matters": why_clean,
+        "why_it_matters": why_redacted,
         "evidence": safe_evidence,
         "severity": sev,
         "business_priority": _BUSINESS_PRIORITY_FOR_SEVERITY[sev],
-        "quantum_exposure": quantum_exposure or _infer_quantum_exposure(f"{title} {algorithm} {detected_implementation}"),
+        "quantum_exposure": quantum_exposure or _infer_quantum_exposure(f"{title_clean} {algorithm} {detected_implementation}"),
         "confidence": eff_conf,
         "remediation_complexity": eff_complex,
-        "assessment_rationale": assessment_rationale if len(assessment_rationale.strip()) >= 5 else "Normalized scanner finding.",
+        "assessment_rationale": rationale_clean,
         "cwe_ids": cwe_ids or [],
         "standards_references": standards_references or [],
-        "recommended_fix": recommended_fix if len(recommended_fix.strip()) >= 3 else "Review and remediate per algorithm guidelines.",
-        "safer_example": safer_example if len(safer_example.strip()) >= 3 else "Use standardized AEAD / CSPRNG / Argon2id.",
+        "recommended_fix": fix_clean,
+        "safer_example": safer_clean,
         "verification_method": verification_method if len(verification_method.strip()) >= 3 else "Re-run scanner after fix.",
         "source_tool": source_tool or "unknown",
         "rule_id": rule_id,
@@ -521,14 +526,16 @@ def adapt_sarif(
             if snippet == "(line not captured)" and not tool_lines:
                 snippet = "(no SARIF snippet)"
             msg_obj = res.get("message") if isinstance(res.get("message"), dict) else {}
-            msg = str(msg_obj.get("text") or "Cryptographic finding reported in SARIF.")
+            msg_raw = str(msg_obj.get("text") or "Cryptographic finding reported in SARIF.")
+            msg, _ = redact_text(msg_raw)
             short_desc = rule_meta.get("shortDescription") if isinstance(rule_meta.get("shortDescription"), dict) else {}
             title = str(short_desc.get("text") or rule_id)
             props = res.get("properties") if isinstance(res.get("properties"), dict) else {}
+            redacted_props, _ = redact_object(props)
 
-            raw_cls = str(props.get("classification", "suspected_pattern"))
+            raw_cls = str(redacted_props.get("classification", "suspected_pattern"))
             classification = raw_cls if raw_cls in _ALLOWED_CLASSIFICATIONS else "suspected_pattern"
-            raw_conf = str(props.get("confidence", "medium")).lower()
+            raw_conf = str(redacted_props.get("confidence", "medium")).lower()
             confidence = raw_conf if raw_conf in _ALLOWED_CONFIDENCES else "medium"
             help_obj = rule_meta.get("help") if isinstance(rule_meta.get("help"), dict) else {}
             rm_props = rule_meta.get("properties") if isinstance(rule_meta.get("properties"), dict) else {}
@@ -542,9 +549,9 @@ def adapt_sarif(
                     verification_status="needs_investigation",
                     file_path=file_path,
                     line=line,
-                    symbol=str(props.get("symbol", "")),
+                    symbol=str(redacted_props.get("symbol", "")),
                     detected_implementation=rule_id,
-                    algorithm=str(props.get("algorithm", "unknown")),
+                    algorithm=str(redacted_props.get("algorithm", "unknown")),
                     why_it_matters=msg,
                     evidence=snippet,
                     severity=sev,
@@ -1033,7 +1040,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--schema",
         type=Path,
-        default=REPO_ROOT / "schemas" / "finding.schema.json",
+        default=SCHEMAS_DIR / "finding.schema.json",
         help="Path to canonical finding JSON schema.",
     )
     args = parser.parse_args(argv)

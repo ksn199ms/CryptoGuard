@@ -138,9 +138,9 @@ def _not_benign_non_security_context(line: str, lines: list[str], idx: int, _mat
         if '"crypto/rand"' in full_text and '"math/rand"' not in full_text:
             return False, None
 
-    # Security markers anywhere on the call line or immediate surrounding context forbid suppression
+    # Security markers anywhere on the call line or non-string context forbid suppression
     sec_re = re.compile(
-        r"(?i)(?:password|passwd|pwd|token|secret|auth|session|sign|cert|key|hmac|salt|nonce|cookie|csrf|otp|pin|credential)"
+        r"(?i)(?:password|passwd|pwd|token|secret|(?<!un)auth|session|sign|cert|key|hmac|salt|nonce|cookie|csrf|otp|pin|credential)"
     )
     window = " ".join(lines[max(0, idx - 2) : min(len(lines), idx + 3)]).lower()
     window_clean = re.sub(r"\b(?:public_key_path|token_storage_key|keycloak_url)\b", "", window)
@@ -149,18 +149,22 @@ def _not_benign_non_security_context(line: str, lines: list[str], idx: int, _mat
         tok in matched_tok.lower() for tok in ("random", "rand(", "rand.", "mt_rand")
     )
     ui_timing_benign = re.search(
-        r"(?i)(?<![A-Za-z0-9_])(?:confetti|shuffle|jitter|jitterms|backoff|retry_?delay)(?![A-Za-z0-9_])",
+        r"(?i)(?<![A-Za-z0-9_])(?:confetti|shuffle|jitter|jitterms|backoff|retry_?delay|colou?r|palette|hue|rgb|rgba|hsl|hexcolou?r|swatch|theme|animation|particle|dice)(?![A-Za-z0-9_])",
         line,
     )
+    # Strip quoted string literals from neighbor context for UI PRNG checks so prose advice doesn't taint color/animation PRNGs
+    near_lines = [re.sub(r"""(['"`])(?:\\.|(?!\1)[^\\\r\n])*\1""", " ", ln) for ln in lines[max(0, idx - 1) : min(len(lines), idx + 2)]]
     near_window = re.sub(
         r"\b(?:public_key_path|token_storage_key|keycloak_url)\b",
         "",
-        " ".join(lines[max(0, idx - 1) : min(len(lines), idx + 2)]).lower(),
+        " ".join(near_lines).lower(),
     )
     if is_prng_match and ui_timing_benign and not sec_re.search(line) and not sec_re.search(near_window):
         return False, None
 
-    if sec_re.search(line) or sec_re.search(window_clean):
+    if is_prng_match and re.search(r"""^['"]|[A-Za-z_][A-Za-z0-9_]*\s*=\s*['"]""", line.strip()):
+        pass
+    if sec_re.search(line) or sec_re.search(window_clean if not is_prng_match else near_window):
         return True, "high"
     return True, "needs_investigation"
 
@@ -336,7 +340,7 @@ def _check_fixed_iv_context(line: str, lines: list[str], idx: int, match: re.Mat
 
 
 def _check_weak_padding_or_cbc(line: str, lines: list[str], idx: int, match: re.Match[str]) -> tuple[bool, str | None]:
-    """Flag Bleichenbacher RSA PKCS1 padding directly; flag CBC modes only when no HMAC/MAC protection is nearby (H5)."""
+    """Flag Bleichenbacher RSA PKCS1 padding directly; flag CBC modes when no HMAC/MAC protection is nearby (H5 + Issue 10)."""
     matched_low = match.group(0).lower()
     if "pkcs1" in matched_low or "pkcs1v15" in matched_low:
         return True, None
@@ -344,7 +348,15 @@ def _check_weak_padding_or_cbc(line: str, lines: list[str], idx: int, match: re.
     window = "\n".join(lines[max(0, idx - 12) : min(len(lines), idx + 15)]).lower()
     if any(tok in window for tok in ("hmac", "createhmac", "mac.getinstance", "hmacsha", "hmac-sha", "constant_time", "timing_safe")):
         return False, None
-    return True, "needs_investigation"
+    # Keep high severity on unauthenticated CBC so strict CI gates do not silently pass (Issue 10)
+    return True, "high_review"
+
+
+def _check_java_ecb_string_var(line: str, _lines: list[str], _idx: int, _match: re.Match[str]) -> tuple[bool, str | None]:
+    """Avoid duplicating direct Cipher.getInstance(\"AES/ECB/...\") covered by cses.java.aes-ecb-mode (Issue 13)."""
+    if re.search(r'(?i)Cipher\.getInstance\s*\(\s*"AES/ECB/', line):
+        return False, None
+    return True, None
 
 
 def _parse_jwt_call_details(call_text: str) -> dict[str, Any]:
@@ -685,10 +697,9 @@ def _check_hardcoded_enc_key_placeholder(line: str, lines: list[str], idx: int, 
     return _is_not_placeholder_secret(line, lines, idx, match)
 
 
-def build_rule_registry() -> tuple[RuleSpec, ...]:
-    """Return the complete ordered tuple of modular scanning rules."""
+def _secret_rules() -> tuple[RuleSpec, ...]:
+    """Secret & credential detection rules."""
     return (
-        # --- A. Hard-coded Secrets ---
         RuleSpec(
             rule_id="cses.secret.pem-private-key",
             title="Hard-coded PEM private key material",
@@ -921,8 +932,12 @@ def build_rule_registry() -> tuple[RuleSpec, ...]:
             scan_comments=False,
             context_validator=_is_not_placeholder_secret,
         ),
+    )
 
-        # --- B. Java & Kotlin JCA AES-ECB + Legacy Ciphers ---
+
+def _cipher_rules() -> tuple[RuleSpec, ...]:
+    """Unsafe symmetric/asymmetric cipher & padding detection rules."""
+    return (
         RuleSpec(
             rule_id="cses.java.aes-ecb-mode",
             title="Insecure AES ECB cipher transformation (Java/Kotlin)",
@@ -958,6 +973,7 @@ def build_rule_registry() -> tuple[RuleSpec, ...]:
             safer_example='String transformation = "AES/GCM/NoPadding";',
             verification_method="Confirm Cipher.getInstance receives AES/GCM/NoPadding.",
             pattern=re.compile(r'(?i)"AES/ECB/(?:PKCS5Padding|PKCS7Padding|NoPadding|[A-Za-z0-9_-]*)"'),
+            context_validator=_check_java_ecb_string_var,
         ),
         RuleSpec(
             rule_id="cses.java.legacy-des-rc4",
@@ -1159,12 +1175,16 @@ def build_rule_registry() -> tuple[RuleSpec, ...]:
             verification_method="Run dart test confirming GCM authenticated decryption.",
             pattern=re.compile(r"(?i)(?:AESMode\.ecb|\bECBBlockCipher\b|BlockCipher\s*\(\s*['\"]AES/ECB['\"]\s*\)|\bDESEngine\b)"),
         ),
+    )
 
-        # --- D. Disabled TLS Verification & Deprecated Configs ---
+
+def _tls_rules() -> tuple[RuleSpec, ...]:
+    """Disabled TLS verification, SSH, Terraform & weak cipher configuration rules."""
+    return (
         RuleSpec(
             rule_id="cses.tls.verification-disabled",
             title="TLS certificate or hostname verification disabled in client code",
-            languages=("python", "javascript", "typescript", "go", "rust", "c", "cpp", "csharp", "php", "ruby", "java", "kotlin", "swift", "dart"),
+            languages=("python", "javascript", "typescript", "go", "rust", "c", "cpp", "csharp", "php", "ruby", "java", "kotlin", "swift", "dart", "dockerfile", "env", "yaml", "config"),
             severity="critical",
             confidence="high",
             classification="verified_vulnerability",
@@ -1187,7 +1207,7 @@ def build_rule_registry() -> tuple[RuleSpec, ...]:
                 r"HostnameVerifier\s*\{[^}]{0,200}return\s+true|"
                 r"TrustAllStrategy|TrustSelfSignedStrategy|NoopHostnameVerifier|AllowAllHostnameVerifier|"
                 r"(?:implements|new)\s+(?:javax\.net\.ssl\.)?X509TrustManager\b|"
-                r"(?:process\.env\s*\[\s*['\"])?NODE_TLS_REJECT_UNAUTHORIZED(?:['\"]\s*\])?\s*[:=]\s*['\"]?0['\"]?|"
+                r"(?:process\.env\s*\[\s*['\"])?NODE_TLS_REJECT_UNAUTHORIZED(?:['\"]\s*\])?\s*(?:[:=]|\s+)\s*['\"]?0['\"]?|"
                 r"URLCredential\s*\(\s*trust\s*:\s*challenge\.protectionSpace\.serverTrust)"
             ),
             context_validator=_check_tls_verification_disabled,
@@ -1296,8 +1316,12 @@ def build_rule_registry() -> tuple[RuleSpec, ...]:
             verification_method="Verify server rejects weak suites via authorized TLS probe.",
             pattern=re.compile(r"(?i)(?:ssl_ciphers|SSLCipherSuite|cipher_suites|ciphers)\s*[:=]?\s*[^\r\n;#]{0,300}?(?<![!-])\b(?:RC4|3DES|DES-CBC3|EXPORT|NULL)\b"),
         ),
+    )
 
-        # --- E. JWT Security Mistakes ---
+
+def _jwt_and_iv_rules() -> tuple[RuleSpec, ...]:
+    """JWT security and fixed/zero IV/nonce rules."""
+    return (
         RuleSpec(
             rule_id="cses.jwt.alg-none-or-disabled-verify",
             title="JWT accepts 'alg: none', algorithm confusion, or disables signature verification",
@@ -1396,8 +1420,12 @@ def build_rule_registry() -> tuple[RuleSpec, ...]:
             ),
             context_validator=_check_fixed_iv_context,
         ),
+    )
 
-        # --- G. Short or Weak Cryptographic Keys & Weak KDF Parameters ---
+
+def _key_strength_rules() -> tuple[RuleSpec, ...]:
+    """Weak RSA/ECC key sizes, KDF parameters, hardcoded keys & short HMAC rules."""
+    return (
         RuleSpec(
             rule_id="cses.crypto.short-rsa-key",
             title="Weak RSA key size (< 2048 bits)",
@@ -1540,8 +1568,12 @@ def build_rule_registry() -> tuple[RuleSpec, ...]:
             pattern=re.compile(r"(?i)(?:\bhmac\.new|\bcrypto\.createHmac|\bcreateHmac)\s*\("),
             context_validator=_check_short_hmac_literal,
         ),
+    )
 
-        # --- H. Context-Aware Legacy Hashing & Insecure PRNGs ---
+
+def _hash_prng_rules() -> tuple[RuleSpec, ...]:
+    """Context-evaluated legacy hashing and non-cryptographic PRNG rules."""
+    return (
         RuleSpec(
             rule_id="cses.hash.legacy-md5-sha1",
             title="Legacy MD5 or SHA-1 hash call (context-evaluated)",
@@ -1559,7 +1591,7 @@ def build_rule_registry() -> tuple[RuleSpec, ...]:
             safer_example="hashlib.sha256(data).hexdigest()",
             verification_method="Verify whether the digest guards a security boundary or benign cache key.",
             pattern=re.compile(
-                r"(?i)(?:hashlib\.(?:md5|sha1)\s*\(|hashlib\.new\s*\(\s*['\"](?:md5|sha-?1)['\"]\s*[,)]|crypto\.createHash\s*\(\s*['\"](?:md5|sha1)['\"]\s*\)|"
+                r"(?i)(?:hashlib\.(?:md5|sha1)\s*\(|hashlib\.new\s*\(\s*['\"](?:md5|sha-?1)['\"]\s*[,)]|(?:crypto\.)?createHash\s*\(\s*['\"](?:md5|sha1)['\"]\s*\)|"
                 r"MessageDigest\.getInstance\s*\(\s*['\"](?:MD5|SHA-?1)['\"]\s*\)|"
                 r"\b(?:md5|sha1)\.(?:Sum|New)\s*\(|\b(?:Md5|Sha1)::new\s*\(|EVP_(?:md5|sha1)\s*\(|"
                 r"\b(?:MD5|SHA1)\.Create\s*\(|\b(?:md5|sha1)\s*\(|Digest::(?:MD5|SHA1)|"
@@ -1611,4 +1643,16 @@ def build_rule_registry() -> tuple[RuleSpec, ...]:
             ),
             context_validator=_not_benign_non_security_context,
         ),
+    )
+
+
+def build_rule_registry() -> tuple[RuleSpec, ...]:
+    """Return the complete ordered tuple of modular scanning rules."""
+    return (
+        *_secret_rules(),
+        *_cipher_rules(),
+        *_tls_rules(),
+        *_jwt_and_iv_rules(),
+        *_key_strength_rules(),
+        *_hash_prng_rules(),
     )

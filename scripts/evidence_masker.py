@@ -199,6 +199,18 @@ _SAFE_VAR_REF_RE = re.compile(
     re.IGNORECASE,
 )
 
+_QUERY_SECRET_PARAM_RE = re.compile(
+    r"(?i)([?&](?:token|access_token|refresh_token|auth_token|api_key|apikey|secret|client_secret|password|passwd|sig|signature|key)=)([^&\s'\"`#<>]+)"
+)
+_SAFE_URL_RE = re.compile(r"^https?://[^@\s'\"`<>]+$", re.IGNORECASE)
+_HTTP_HEADER_STRING_RE = re.compile(
+    r"(?i)^([A-Za-z0-9_-]*(?:authorization|x-api-key|x-auth-token|api-key|auth-token)[A-Za-z0-9_-]*\s*:\s*(?:(?:Bearer|Basic|Token|ApiKey)\s+)?)(.+)$"
+)
+_SAFE_HTTP_HEADER_OR_KEY_RE = re.compile(
+    r"^(?:authorization|x-api-key|x-auth-token|content-type|accept|user-agent|verify|algorithm|algorithms|issuer|audience|cipher|mode|url|endpoint|host|port|protocol|minVersion|method|headers)$",
+    re.IGNORECASE,
+)
+
 # Multi-@ safe URI credential matcher: linear over authority without crossing `/`, quotes, or brackets.
 _MULTI_AT_URI_RE = re.compile(
     r"(?i)\b([a-z][a-z0-9+.-]{1,20}://)([^:/@\s'\"`/;)\]><]*:)([^\s'\"`/;)\]><]{1,})(@[A-Za-z0-9._~:\[\]-]+[^\s'\"`,;)\]><]*)"
@@ -339,14 +351,25 @@ def _mask_string_literals_fail_closed(text: str) -> str:
                 continue
 
             inner = text[quote_idx + 1 : j]
+            after_ws = text[j + 1 :].lstrip(" \t")
+            is_obj_key = after_ws.startswith(":")
             if not inner or inner.startswith("[REDACTED"):
                 out.append(text[i : j + 1])
             elif is_allowed_structural_token(inner):
                 out.append(text[i : j + 1])
+            elif is_obj_key and _SAFE_HTTP_HEADER_OR_KEY_RE.match(inner):
+                out.append(text[i : j + 1])
+            elif _HTTP_HEADER_STRING_RE.match(inner):
+                hm = _HTTP_HEADER_STRING_RE.match(inner)
+                assert hm is not None
+                out.append(f"{prefix}{qch}{hm.group(1)}{REDACTED}{qch}")
             elif _MULTI_AT_URI_RE.search(inner):
                 masked_uri = _MULTI_AT_URI_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}{m.group(4)}", inner)
-                # Also mask any remaining string if URI had no credential match? Wait: here URI matched and masked password.
+                masked_uri = _QUERY_SECRET_PARAM_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", masked_uri)
                 out.append(f"{prefix}{qch}{masked_uri}{qch}")
+            elif _SAFE_URL_RE.match(inner):
+                masked_url = _QUERY_SECRET_PARAM_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", inner)
+                out.append(f"{prefix}{qch}{masked_url}{qch}")
             else:
                 out.append(f"{prefix}{qch}{REDACTED}{qch}")
             i = j + 1
@@ -570,6 +593,9 @@ def mask_source_evidence(text: str, *, language: str | None = None) -> str:
                 return m.group(0)
             if not val or is_allowed_structural_token(val):
                 return m.group(0)
+            if not _SENSITIVE_KEY_NAME_RE.search(key_part) and _SAFE_URL_RE.match(val):
+                safe_url = _QUERY_SECRET_PARAM_RE.sub(lambda qm: f"{qm.group(1)}{REDACTED}", val)
+                return f"{head}{safe_url}{tail}"
             # Preserve YAML block scalar indicator header (`|` / `>` handled by _mask_yaml_block_scalars above)
             if language in (None, "yaml", "config") and re.fullmatch(r"[|>](?:[+-]?\d*|\d*[+-]?)", val):
                 return m.group(0)

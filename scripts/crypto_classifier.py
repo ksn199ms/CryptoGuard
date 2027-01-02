@@ -88,21 +88,7 @@ _COMPOSITE_SIG_RE = re.compile(
 )
 
 
-def classify_algorithm(
-    algorithm: str,
-    *,
-    key_size_bits: int | None = None,
-    mode: str | None = None,
-    purpose: str | None = None,
-) -> CryptoClassification:
-    """Classify a cryptographic algorithm using authoritative NIST and IETF baselines."""
-    raw = (algorithm or "").strip()
-    mapped = _OID_ALIASES.get(raw.lstrip("oid:").strip(), raw)
-    upper = mapped.upper()
-    mode_upper = (mode or "").strip().upper()
-    purpose_lower = (purpose or "").strip().lower()
-
-    # 1. Standardized Post-Quantum KEMs (NIST FIPS 203) and PQ/T Hybrids (IETF RFC 9954 / RFC 10024)
+def _classify_pqc(raw: str, upper: str) -> CryptoClassification | None:
     if "ML-KEM" in upper or "MLKEM" in upper:
         if "X25519MLKEM768" in upper or "SECP256R1MLKEM768" in upper or "768" in upper:
             is_hybrid = "X25519" in upper or "SECP256R1" in upper
@@ -161,8 +147,6 @@ def classify_algorithm(
             rationale="ML-KEM family recognized, but exact parameter set (512/768/1024) was not specified.",
             remediation_guidance="Confirm exact FIPS 203 parameter set (prefer ML-KEM-768 or ML-KEM-1024).",
         )
-
-    # 2. Standardized Post-Quantum Digital Signatures (NIST FIPS 204 / FIPS 205)
     if "ML-DSA" in upper or "MLDSA" in upper:
         cat = 2 if "44" in upper else 3 if "65" in upper else 5 if "87" in upper else None
         return CryptoClassification(
@@ -178,7 +162,6 @@ def classify_algorithm(
             rationale="ML-DSA is a finalized NIST post-quantum digital signature standard.",
             remediation_guidance="Verify parameter set (ML-DSA-65/87 recommended) and check FIPS 204 errata/FAQ guidance.",
         )
-
     if "SLH-DSA" in upper or "SLHDSA" in upper:
         cat = 1 if "128" in upper else 3 if "192" in upper else 5 if "256" in upper else None
         return CryptoClassification(
@@ -194,8 +177,7 @@ def classify_algorithm(
             rationale="SLH-DSA is a finalized NIST stateless hash-based post-quantum signature standard.",
             remediation_guidance="Validate signature size/latency impact against target protocol budgets.",
         )
-
-    if "KYBER" in upper or "DILITHIUM" in upper or "FN-DSA" in upper or "FALCON" in upper or "HQC" in upper:
+    if any(tok in upper for tok in ("KYBER", "DILITHIUM", "FN-DSA", "FALCON", "HQC")):
         return CryptoClassification(
             algorithm=raw,
             family=raw.split("-")[0],
@@ -209,8 +191,10 @@ def classify_algorithm(
             rationale="Pre-standard or progressing PQC variant detected (e.g., draft Kyber/Dilithium or FN-DSA/HQC).",
             remediation_guidance="Migrate pre-standard Kyber/Dilithium drafts to finalized NIST FIPS 203 (ML-KEM) / FIPS 204 (ML-DSA); await final FIPS release before production FN-DSA/HQC deployment.",
         )
+    return None
 
-    # 2b. Compound KDF & MAC algorithms BEFORE raw hash / SHA substring checks (M3)
+
+def _classify_kdf_or_mac(raw: str, upper: str) -> CryptoClassification | None:
     if "ARGON2ID" in upper:
         return CryptoClassification(
             algorithm=raw,
@@ -291,73 +275,76 @@ def classify_algorithm(
             rationale="Standardized keyed-hash message authentication code (HMAC) using SHA-2/SHA-3 family.",
             remediation_guidance="Ensure keys >= 128/256 bits from a CSPRNG/KDF and use constant-time MAC verification.",
         )
+    return None
 
-    # 2c. Composite Digital Signatures (e.g. SHA256withRSA, sha256WithRSAEncryption, SHA256withECDSA, MD5withRSA, SHA1withRSA, OIDs)
-    # MUST run BEFORE legacy/modern hash checks so signatures are never misclassified as hashes (Finding 2).
+
+def _classify_composite_signature(raw: str, mapped: str, upper: str, key_size_bits: int | None) -> CryptoClassification | None:
     is_composite_sig = bool(_COMPOSITE_SIG_RE.match(mapped)) or (
         ("WITHRSA" in upper or "WITHECDSA" in upper or "WITHDSA" in upper or "RSAENCRYPTION" in upper)
         and "PBKDF2" not in upper
     )
-    if is_composite_sig:
-        is_ecdsa_sig = "ECDSA" in upper
-        is_dsa_sig = (not is_ecdsa_sig) and bool(re.search(r"DSA", upper))
-        sig_family = "ECC" if is_ecdsa_sig else ("DSA" if is_dsa_sig else "RSA")
-        weak_hash = (
-            "MD2"
-            if "MD2" in upper
-            else ("MD4" if "MD4" in upper else ("MD5" if "MD5" in upper else ("SHA-1" if ("SHA1" in upper or "SHA-1" in upper) else None)))
+    if not is_composite_sig:
+        return None
+    is_ecdsa_sig = "ECDSA" in upper
+    is_dsa_sig = (not is_ecdsa_sig) and bool(re.search(r"DSA", upper))
+    sig_family = "ECC" if is_ecdsa_sig else ("DSA" if is_dsa_sig else "RSA")
+    weak_hash = (
+        "MD2"
+        if "MD2" in upper
+        else ("MD4" if "MD4" in upper else ("MD5" if "MD5" in upper else ("SHA-1" if ("SHA1" in upper or "SHA-1" in upper) else None)))
+    )
+    if weak_hash is not None:
+        sig_status = "broken"
+        sig_std = "NIST SP 800-131A Rev. 2 (MD5/SHA-1 signatures disallowed) / NIST IR 8547"
+        sig_rationale = (
+            f"{raw} is a {sig_family} composite digital signature scheme using {weak_hash}; "
+            f"{weak_hash} signature collision resistance is broken/disallowed, and {sig_family} is also vulnerable to Shor's algorithm."
         )
-        if weak_hash is not None:
-            sig_status = "broken"
-            sig_std = "NIST SP 800-131A Rev. 2 (MD5/SHA-1 signatures disallowed) / NIST IR 8547"
-            sig_rationale = (
-                f"{raw} is a {sig_family} composite digital signature scheme using {weak_hash}; "
-                f"{weak_hash} signature collision resistance is broken/disallowed, and {sig_family} is also vulnerable to Shor's algorithm."
-            )
-            c_bits = 0 if weak_hash in ("MD2", "MD4", "MD5") else 80
-        elif is_dsa_sig:
-            sig_status = "deprecated"
-            sig_std = "NIST FIPS 186-5 (DSA disallowed for new signatures) / NIST IR 8547"
-            sig_rationale = (
-                f"{raw} is a finite-field DSA composite digital signature scheme (deprecated by FIPS 186-5) "
-                "and is vulnerable to Shor's algorithm on a CRQC."
-            )
-            c_bits = 112 if key_size_bits == 2048 else (128 if key_size_bits and key_size_bits >= 3072 else None)
-        elif is_ecdsa_sig:
-            sig_status = "legacy"
-            sig_std = "NIST FIPS 186-5 / NIST IR 8547"
-            sig_rationale = (
-                f"{raw} is an ECDSA composite digital signature scheme (paired with SHA-2 digest); "
-                "classically strong with >=256-bit curves, but ECDSA is vulnerable to Shor's algorithm."
-            )
-            c_bits = 192 if ("384" in upper or key_size_bits == 384) else (256 if ("512" in upper or "521" in upper or key_size_bits == 521) else 128)
-        else:
-            sig_status = "legacy"
-            sig_std = "NIST FIPS 186-5 / RFC 8017 / NIST IR 8547"
-            sig_rationale = (
-                f"{raw} is an RSA composite digital signature scheme (paired with SHA-2 digest); "
-                "requires >=2048-bit modulus classically and is vulnerable to Shor's algorithm."
-            )
-            c_bits = 112 if key_size_bits == 2048 else (128 if key_size_bits and key_size_bits >= 3072 else None)
-        return CryptoClassification(
-            algorithm=raw,
-            family=sig_family,
-            primitive_type="signature",
-            status=sig_status,
-            classical_security_bits=c_bits,
-            nist_quantum_category=None,
-            quantum_vulnerable=True,
-            quantum_exposure="medium_signature_migration",
-            standard_reference=sig_std,
-            rationale=sig_rationale,
-            remediation_guidance=(
-                f"Avoid {weak_hash} in signatures immediately and migrate to SHA-256/384 with ECDSA/Ed25519 while planning FIPS 204 (ML-DSA) transition."
-                if weak_hash
-                else "Verify key size (>=2048-bit RSA or P-256+ ECDSA; avoid DSA) and plan NIST FIPS 204 (ML-DSA) / FIPS 205 (SLH-DSA) migration."
-            ),
+        c_bits: int | None = 0 if weak_hash in ("MD2", "MD4", "MD5") else 80
+    elif is_dsa_sig:
+        sig_status = "deprecated"
+        sig_std = "NIST FIPS 186-5 (DSA disallowed for new signatures) / NIST IR 8547"
+        sig_rationale = (
+            f"{raw} is a finite-field DSA composite digital signature scheme (deprecated by FIPS 186-5) "
+            "and is vulnerable to Shor's algorithm on a CRQC."
         )
+        c_bits = 112 if key_size_bits == 2048 else (128 if key_size_bits and key_size_bits >= 3072 else None)
+    elif is_ecdsa_sig:
+        sig_status = "legacy"
+        sig_std = "NIST FIPS 186-5 / NIST IR 8547"
+        sig_rationale = (
+            f"{raw} is an ECDSA composite digital signature scheme (paired with SHA-2 digest); "
+            "classically strong with >=256-bit curves, but ECDSA is vulnerable to Shor's algorithm."
+        )
+        c_bits = 192 if ("384" in upper or key_size_bits == 384) else (256 if ("512" in upper or "521" in upper or key_size_bits == 521) else 128)
+    else:
+        sig_status = "legacy"
+        sig_std = "NIST FIPS 186-5 / RFC 8017 / NIST IR 8547"
+        sig_rationale = (
+            f"{raw} is an RSA composite digital signature scheme (paired with SHA-2 digest); "
+            "requires >=2048-bit modulus classically and is vulnerable to Shor's algorithm."
+        )
+        c_bits = 112 if key_size_bits == 2048 else (128 if key_size_bits and key_size_bits >= 3072 else None)
+    return CryptoClassification(
+        algorithm=raw,
+        family=sig_family,
+        primitive_type="signature",
+        status=sig_status,
+        classical_security_bits=c_bits,
+        nist_quantum_category=None,
+        quantum_vulnerable=True,
+        quantum_exposure="medium_signature_migration",
+        standard_reference=sig_std,
+        rationale=sig_rationale,
+        remediation_guidance=(
+            f"Avoid {weak_hash} in signatures immediately and migrate to SHA-256/384 with ECDSA/Ed25519 while planning FIPS 204 (ML-DSA) transition."
+            if weak_hash
+            else "Verify key size (>=2048-bit RSA or P-256+ ECDSA; avoid DSA) and plan NIST FIPS 204 (ML-DSA) / FIPS 205 (SLH-DSA) migration."
+        ),
+    )
 
-    # 3. Legacy / Broken Symmetric Ciphers and Hashes
+
+def _classify_legacy_symmetric_or_hash(raw: str, upper: str) -> CryptoClassification | None:
     if any(tok in upper for tok in ("3DES", "3-DES", "DES3", "DES-3", "DESEDE", "DES-EDE3", "DES_EDE3", "TRIPLEDES", "TRIPLE-DES", "TRIPLE_DES", "EDE3", "TDEA")):
         return CryptoClassification(
             algorithm=raw,
@@ -428,8 +415,16 @@ def classify_algorithm(
             rationale="SHA-1 collision resistance is broken; disallowed for digital signatures and certificates (legacy HMAC/KDF requires contextual prioritization).",
             remediation_guidance="Migrate signatures/integrity checks to SHA-256, SHA-384, or SHA3-256.",
         )
+    return None
 
-    # 4. AES & ChaCha20 Family (Separate algorithm family from operational mode!)
+
+def _classify_aead_or_aes(
+    raw: str,
+    upper: str,
+    mode_upper: str,
+    key_size_bits: int | None,
+    purpose_lower: str,
+) -> CryptoClassification | None:
     if "CHACHA20" in upper:
         has_poly = "POLY1305" in upper or "CHACHAPOLY" in upper or mode_upper in ("POLY1305", "AEAD")
         if has_poly:
@@ -460,146 +455,150 @@ def classify_algorithm(
             remediation_guidance="Use ChaCha20-Poly1305 AEAD (or AES-256-GCM) with unique 96-bit nonces.",
         )
 
-    if "AES" in upper:
-        eff_mode = mode_upper
-        if not eff_mode:
-            for candidate in ("GCM-SIV", "GCM", "CCM", "ECB", "CBC", "CTR", "XTS", "OFB", "CFB"):
-                if candidate in upper:
-                    eff_mode = candidate
-                    break
-        eff_bits = key_size_bits
-        if eff_bits is None:
-            for b in (128, 192, 256):
-                if str(b) in upper:
-                    eff_bits = b
-                    break
+    if "AES" not in upper:
+        return None
+    eff_mode = mode_upper
+    if not eff_mode:
+        for candidate in ("GCM-SIV", "GCM", "CCM", "ECB", "CBC", "CTR", "XTS", "OFB", "CFB"):
+            if candidate in upper:
+                eff_mode = candidate
+                break
+    eff_bits = key_size_bits
+    if eff_bits is None:
+        for b in (128, 192, 256):
+            if str(b) in upper:
+                eff_bits = b
+                break
 
-        if eff_bits is not None and eff_bits < 128:
-            return CryptoClassification(
-                algorithm=raw,
-                family="AES",
-                primitive_type="symmetric-cipher",
-                status="broken",
-                classical_security_bits=eff_bits,
-                nist_quantum_category=None,
-                quantum_vulnerable=False,
-                quantum_exposure="none",
-                standard_reference="NIST FIPS 197",
-                rationale=f"AES key size ({eff_bits} bits) is below the 128-bit FIPS 197 minimum.",
-                remediation_guidance="Use 256-bit (or 128-bit minimum) AES-GCM keys.",
-            )
-        if eff_mode == "ECB":
-            return CryptoClassification(
-                algorithm=raw,
-                family="AES",
-                primitive_type="symmetric-cipher",
-                status="misconfigured_mode",
-                classical_security_bits=eff_bits,
-                nist_quantum_category=None,
-                quantum_vulnerable=False,
-                quantum_exposure="none",
-                standard_reference="NIST SP 800-38A / CWE-327",
-                rationale="AES-ECB is deterministic and leaks plaintext patterns across blocks without authentication.",
-                remediation_guidance="Replace ECB mode with AES-256-GCM or ChaCha20-Poly1305 using unique 96-bit nonces.",
-            )
-        if eff_mode == "CBC":
-            return CryptoClassification(
-                algorithm=raw,
-                family="AES",
-                primitive_type="symmetric-cipher",
-                status="legacy",
-                classical_security_bits=eff_bits,
-                nist_quantum_category=None,
-                quantum_vulnerable=False,
-                quantum_exposure="low_symmetric_halving" if eff_bits == 128 else "none",
-                standard_reference="NIST SP 800-38A",
-                rationale="AES-CBC lacks built-in authentication and is vulnerable to padding-oracle attacks unless paired with Encrypt-then-MAC and fresh random IVs.",
-                remediation_guidance="Prefer AES-256-GCM or ChaCha20-Poly1305; if CBC is mandated for legacy compatibility, require HMAC-SHA256 Encrypt-then-MAC and random CSPRNG IVs.",
-            )
-        if eff_mode in ("CTR", "OFB", "CFB"):
-            return CryptoClassification(
-                algorithm=raw,
-                family="AES",
-                primitive_type="symmetric-cipher",
-                status="legacy",
-                classical_security_bits=eff_bits,
-                nist_quantum_category=None,
-                quantum_vulnerable=False,
-                quantum_exposure="low_symmetric_halving" if eff_bits == 128 else "none",
-                standard_reference="NIST SP 800-38A (unauthenticated stream modes)",
-                rationale=f"AES-{eff_mode} provides confidentiality only without integrity protection; nonce/IV reuse completely compromises plaintext confidentiality.",
-                remediation_guidance="Use AES-256-GCM or ChaCha20-Poly1305 for authenticated encryption.",
-            )
-        if eff_mode == "XTS":
-            is_storage = any(k in purpose_lower for k in ("disk", "storage", "block", "volume"))
-            return CryptoClassification(
-                algorithm=raw,
-                family="AES",
-                primitive_type="symmetric-cipher",
-                status="recommended" if is_storage else "manual_review",
-                classical_security_bits=eff_bits,
-                nist_quantum_category=None,
-                quantum_vulnerable=False,
-                quantum_exposure="none",
-                standard_reference="NIST SP 800-38E (IEEE P1619 block-storage only)",
-                rationale="AES-XTS is standardized exclusively for fixed-sector storage encryption and provides no authentication tag for messaging or files.",
-                remediation_guidance="Confirm XTS is restricted to sector-level disk encryption; use AES-256-GCM for application data/transit.",
-            )
-        if eff_mode in ("GCM", "GCM-SIV", "CCM"):
-            return CryptoClassification(
-                algorithm=raw,
-                family="AES",
-                primitive_type="aead",
-                status="recommended",
-                classical_security_bits=eff_bits or 128,
-                nist_quantum_category=None,
-                quantum_vulnerable=False,
-                quantum_exposure="low_symmetric_halving" if eff_bits == 128 else "none",
-                standard_reference="NIST FIPS 197 + SP 800-38D",
-                rationale="AES-GCM/CCM is a standardized AEAD cipher; 256-bit keys provide stronger long-term margin against Grover's algorithm.",
-                remediation_guidance="Ensure unique 96-bit nonces per key (SP 800-38D §8.3) and consider AES-256 for long-lived confidentiality.",
-            )
+    if eff_bits is not None and eff_bits < 128:
         return CryptoClassification(
             algorithm=raw,
             family="AES",
             primitive_type="symmetric-cipher",
-            status="manual_review",
+            status="broken",
+            classical_security_bits=eff_bits,
+            nist_quantum_category=None,
+            quantum_vulnerable=False,
+            quantum_exposure="none",
+            standard_reference="NIST FIPS 197",
+            rationale=f"AES key size ({eff_bits} bits) is below the 128-bit FIPS 197 minimum.",
+            remediation_guidance="Use 256-bit (or 128-bit minimum) AES-GCM keys.",
+        )
+    if eff_mode == "ECB":
+        return CryptoClassification(
+            algorithm=raw,
+            family="AES",
+            primitive_type="symmetric-cipher",
+            status="misconfigured_mode",
+            classical_security_bits=eff_bits,
+            nist_quantum_category=None,
+            quantum_vulnerable=False,
+            quantum_exposure="none",
+            standard_reference="NIST SP 800-38A / CWE-327",
+            rationale="AES-ECB is deterministic and leaks plaintext patterns across blocks without authentication.",
+            remediation_guidance="Replace ECB mode with AES-256-GCM or ChaCha20-Poly1305 using unique 96-bit nonces.",
+        )
+    if eff_mode == "CBC":
+        return CryptoClassification(
+            algorithm=raw,
+            family="AES",
+            primitive_type="symmetric-cipher",
+            status="legacy",
             classical_security_bits=eff_bits,
             nist_quantum_category=None,
             quantum_vulnerable=False,
             quantum_exposure="low_symmetric_halving" if eff_bits == 128 else "none",
-            standard_reference="NIST FIPS 197",
-            rationale="AES algorithm detected without an explicit AEAD mode; verify whether implicit default (e.g., SunJCE ECB) applies.",
-            remediation_guidance="Specify AES/GCM/NoPadding (or AES-256-GCM) explicitly.",
+            standard_reference="NIST SP 800-38A",
+            rationale="AES-CBC lacks built-in authentication and is vulnerable to padding-oracle attacks unless paired with Encrypt-then-MAC and fresh random IVs.",
+            remediation_guidance="Prefer AES-256-GCM or ChaCha20-Poly1305; if CBC is mandated for legacy compatibility, require HMAC-SHA256 Encrypt-then-MAC and random CSPRNG IVs.",
         )
-
-    # 5. Modern Hashes (check truncated SHA-512/224 & SHA-512/256 BEFORE generic 256/512!) (M3)
-    if any(h in upper for h in ("SHA-512/224", "SHA512/224", "SHA-512/256", "SHA512/256", "SHA-224", "SHA224", "SHA3-224", "SHA-256", "SHA256", "SHA-384", "SHA384", "SHA-512", "SHA512", "SHA3-", "SHA-3")):
-        if "512/224" in upper or "224" in upper:
-            bits = 112
-        elif "512/256" in upper or "256" in upper:
-            bits = 128
-        elif "384" in upper:
-            bits = 192
-        elif "512" in upper:
-            bits = 256
-        else:
-            bits = 128
+    if eff_mode in ("CTR", "OFB", "CFB"):
         return CryptoClassification(
             algorithm=raw,
-            family="SHA-2/SHA-3",
-            primitive_type="hash",
-            status="recommended",
-            classical_security_bits=bits,
+            family="AES",
+            primitive_type="symmetric-cipher",
+            status="legacy",
+            classical_security_bits=eff_bits,
+            nist_quantum_category=None,
+            quantum_vulnerable=False,
+            quantum_exposure="low_symmetric_halving" if eff_bits == 128 else "none",
+            standard_reference="NIST SP 800-38A (unauthenticated stream modes)",
+            rationale=f"AES-{eff_mode} provides confidentiality only without integrity protection; nonce/IV reuse completely compromises plaintext confidentiality.",
+            remediation_guidance="Use AES-256-GCM or ChaCha20-Poly1305 for authenticated encryption.",
+        )
+    if eff_mode == "XTS":
+        is_storage = any(k in purpose_lower for k in ("disk", "storage", "block", "volume"))
+        return CryptoClassification(
+            algorithm=raw,
+            family="AES",
+            primitive_type="symmetric-cipher",
+            status="recommended" if is_storage else "manual_review",
+            classical_security_bits=eff_bits,
             nist_quantum_category=None,
             quantum_vulnerable=False,
             quantum_exposure="none",
-            standard_reference="NIST FIPS 180-4 / FIPS 202",
-            rationale="Standardized collision-resistant cryptographic hash function (not suitable raw for password storage; 224-bit digests target 112-bit security).",
-            remediation_guidance="Use Argon2id for passwords or HMAC/HKDF when keying material is involved; prefer SHA-256/384 for new systems.",
+            standard_reference="NIST SP 800-38E (IEEE P1619 block-storage only)",
+            rationale="AES-XTS is standardized exclusively for fixed-sector storage encryption and provides no authentication tag for messaging or files.",
+            remediation_guidance="Confirm XTS is restricted to sector-level disk encryption; use AES-256-GCM for application data/transit.",
         )
+    if eff_mode in ("GCM", "GCM-SIV", "CCM"):
+        return CryptoClassification(
+            algorithm=raw,
+            family="AES",
+            primitive_type="aead",
+            status="recommended",
+            classical_security_bits=eff_bits or 128,
+            nist_quantum_category=None,
+            quantum_vulnerable=False,
+            quantum_exposure="low_symmetric_halving" if eff_bits == 128 else "none",
+            standard_reference="NIST FIPS 197 + SP 800-38D",
+            rationale="AES-GCM/CCM is a standardized AEAD cipher; 256-bit keys provide stronger long-term margin against Grover's algorithm.",
+            remediation_guidance="Ensure unique 96-bit nonces per key (SP 800-38D §8.3) and consider AES-256 for long-lived confidentiality.",
+        )
+    return CryptoClassification(
+        algorithm=raw,
+        family="AES",
+        primitive_type="symmetric-cipher",
+        status="manual_review",
+        classical_security_bits=eff_bits,
+        nist_quantum_category=None,
+        quantum_vulnerable=False,
+        quantum_exposure="low_symmetric_halving" if eff_bits == 128 else "none",
+        standard_reference="NIST FIPS 197",
+        rationale="AES algorithm detected without an explicit AEAD mode; verify whether implicit default (e.g., SunJCE ECB) applies.",
+        remediation_guidance="Specify AES/GCM/NoPadding (or AES-256-GCM) explicitly.",
+    )
 
-    # 6. Classical Asymmetric Cryptography (Shor-vulnerable)
+
+def _classify_modern_hash(raw: str, upper: str) -> CryptoClassification | None:
+    if not any(h in upper for h in ("SHA-512/224", "SHA512/224", "SHA-512/256", "SHA512/256", "SHA-224", "SHA224", "SHA3-224", "SHA-256", "SHA256", "SHA-384", "SHA384", "SHA-512", "SHA512", "SHA3-", "SHA-3")):
+        return None
+    if "512/224" in upper or "224" in upper:
+        bits = 112
+    elif "512/256" in upper or "256" in upper:
+        bits = 128
+    elif "384" in upper:
+        bits = 192
+    elif "512" in upper:
+        bits = 256
+    else:
+        bits = 128
+    return CryptoClassification(
+        algorithm=raw,
+        family="SHA-2/SHA-3",
+        primitive_type="hash",
+        status="recommended",
+        classical_security_bits=bits,
+        nist_quantum_category=None,
+        quantum_vulnerable=False,
+        quantum_exposure="none",
+        standard_reference="NIST FIPS 180-4 / FIPS 202",
+        rationale="Standardized collision-resistant cryptographic hash function (not suitable raw for password storage; 224-bit digests target 112-bit security).",
+        remediation_guidance="Use Argon2id for passwords or HMAC/HKDF when keying material is involved; prefer SHA-256/384 for new systems.",
+    )
+
+
+def _classify_asymmetric(raw: str, upper: str, key_size_bits: int | None, purpose_lower: str) -> CryptoClassification | None:
     if "RSA" in upper:
         bits = key_size_bits
         if bits is None:
@@ -634,7 +633,6 @@ def classify_algorithm(
             rationale="Classical RSA relies on integer factorization, which is vulnerable to Shor's algorithm on a CRQC.",
             remediation_guidance="Verify padding (OAEP/PSS, never PKCS#1 v1.5 decryption); prioritize ML-KEM hybrid for confidentiality (HNDL) and plan ML-DSA/SLH-DSA signature migration.",
         )
-
     if any(k in upper for k in ("ECDSA", "ECDH", "ECDHE", "ECC", "ED25519", "ED448", "X25519", "X448", "P-256", "P-384", "P-521", "SECP256", "SECP384", "SECP192")):
         if "192" in upper or "160" in upper or (key_size_bits is not None and key_size_bits < 224):
             return CryptoClassification(
@@ -673,7 +671,6 @@ def classify_algorithm(
             rationale="Classically strong ECC curve, but vulnerable to Shor's algorithm on a CRQC.",
             remediation_guidance="Pair ECDHE/X25519/X448 key exchange with ML-KEM-768/1024 to mitigate HNDL; plan ML-DSA signature transition.",
         )
-
     if re.search(r"(?<![A-Z0-9])DSA(?![A-Z0-9])", upper):
         bits = key_size_bits
         if bits is None:
@@ -693,7 +690,6 @@ def classify_algorithm(
             rationale="Finite-field DSA is deprecated/disallowed by NIST FIPS 186-5 and vulnerable to Shor's algorithm.",
             remediation_guidance="Migrate digital signatures from DSA to ECDSA P-256 / Ed25519 and plan FIPS 204 ML-DSA transition.",
         )
-
     if re.search(r"(?<![A-Z0-9])(?:DH|DHE)(?![A-Z0-9])", upper) or "DIFFIE-HELLMAN" in upper or "DIFFIEHELLMAN" in upper:
         bits = key_size_bits
         if bits is None:
@@ -713,8 +709,35 @@ def classify_algorithm(
             rationale="Finite-field Diffie-Hellman (with >= 2048-bit RFC 7919 groups) is classically legacy but vulnerable to Shor's algorithm (HNDL); sub-2048-bit groups are classically broken.",
             remediation_guidance="Prefer X25519/ECDHE paired with ML-KEM-768 hybrid key exchange (RFC 10024); reject DH groups < 2048 bits.",
         )
+    return None
 
-    # 7. Unknown or custom algorithms -> Manual Review (NEVER invent levels or mark broken blindly)
+
+def classify_algorithm(
+    algorithm: str,
+    *,
+    key_size_bits: int | None = None,
+    mode: str | None = None,
+    purpose: str | None = None,
+) -> CryptoClassification:
+    """Classify a cryptographic algorithm using authoritative NIST and IETF baselines."""
+    raw = (algorithm or "").strip()
+    mapped = _OID_ALIASES.get(raw.lstrip("oid:").strip(), raw)
+    upper = mapped.upper()
+    mode_upper = (mode or "").strip().upper()
+    purpose_lower = (purpose or "").strip().lower()
+
+    for step_res in (
+        _classify_pqc(raw, upper),
+        _classify_kdf_or_mac(raw, upper),
+        _classify_composite_signature(raw, mapped, upper, key_size_bits),
+        _classify_legacy_symmetric_or_hash(raw, upper),
+        _classify_aead_or_aes(raw, upper, mode_upper, key_size_bits, purpose_lower),
+        _classify_modern_hash(raw, upper),
+        _classify_asymmetric(raw, upper, key_size_bits, purpose_lower),
+    ):
+        if step_res is not None:
+            return step_res
+
     return CryptoClassification(
         algorithm=raw or "unknown",
         family="unknown",

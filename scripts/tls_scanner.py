@@ -12,13 +12,14 @@ from __future__ import annotations
 
 import contextvars
 import datetime as _dt
+import re
 import socket
 import ssl
 import warnings
 from pathlib import Path
 from typing import Any
 
-from _common import REPO_ROOT, load_json, utc_now_iso
+from _common import REPO_ROOT, SCHEMAS_DIR, load_json, utc_now_iso
 from redact_sensitive_output import safe_exception_message
 from validate_scope import (
     _has_cidr_exclusions,
@@ -26,6 +27,7 @@ from validate_scope import (
     _is_ip_literal,
     assess_scope_data,
     check_resolved_ips_against_exclusions,
+    is_prohibited_network_destination,
     resolve_host_ips,
 )
 
@@ -48,12 +50,18 @@ def _open_authorized_connection(host: str, port: int, *, timeout: float) -> sock
 
     if _is_ip_literal(host):
         norm_ip = resolve_host_ips(host, port)[0]
+        b_ip, b_msg = is_prohibited_network_destination(norm_ip)
+        if b_ip:
+            raise ScopeBlockedError(f"Connection blocked: {b_msg}.")
         if ex_hosts:
             excl, rule = _is_host_excluded(norm_ip, port, ex_hosts)
             if excl:
                 raise ScopeBlockedError(f"Connection blocked: target IP {norm_ip!r} matches exclusions.hosts ({rule!r}).")
         return socket.create_connection((host, port), timeout=timeout)
 
+    b_host, b_host_msg = is_prohibited_network_destination(host)
+    if b_host:
+        raise ScopeBlockedError(f"Connection blocked: {b_host_msg}.")
     try:
         cur_ips = resolve_host_ips(host, port)
     except ValueError as exc:
@@ -61,6 +69,10 @@ def _open_authorized_connection(host: str, port: int, *, timeout: float) -> sock
             raise ScopeBlockedError(f"Connection blocked: DNS verification failed for {host!r} ({exc}).") from exc
         raise socket.gaierror(str(exc)) from exc
 
+    for rip in cur_ips:
+        b_ip, b_msg = is_prohibited_network_destination(rip)
+        if b_ip:
+            raise ScopeBlockedError(f"Connection blocked: {host}:{port} resolved to prohibited IP ({b_msg}).")
     if ex_hosts:
         excl, bad_ip, rule = check_resolved_ips_against_exclusions(host, port, cur_ips, ex_hosts)
         if excl:
@@ -163,6 +175,7 @@ def _probe_tls_version(
                     "cert_issuer": str(cert.get("issuer", "")) if cert else None,
                     "cert_not_after": cert.get("notAfter") if cert else None,
                     "cert_metadata": cert_meta,
+                    "_live_socket": True,
                     "error_type": None,
                     "error_message": None,
                 }
@@ -219,6 +232,144 @@ def _probe_tls_version(
         }
 
 
+def _raw_probe_sslv3(host: str, port: int, *, timeout: float) -> dict[str, Any] | None:
+    """Attempt a minimal wire-level SSLv3 ClientHello when OpenSSL client forbids SSLv3 locally (Issue 5)."""
+    # Build minimal SSL 3.0 ClientHello: ciphers TLS_RSA_WITH_3DES_EDE_CBC_SHA (000a), AES128-SHA (002f), AES256-SHA (0035)
+    import os as _os
+    import struct as _struct
+
+    ciphers = b"\x00\x0a\x00\x2f\x00\x35\x00\x04\x00\x05"
+    rnd = _os.urandom(32)
+    body = b"\x03\x00" + rnd + b"\x00" + _struct.pack("!H", len(ciphers)) + ciphers + b"\x01\x00"
+    hs = b"\x01" + len(body).to_bytes(3, "big") + body
+    record = b"\x16\x03\x00" + _struct.pack("!H", len(hs)) + hs
+    try:
+        with _open_authorized_connection(host, port, timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(record)
+            hdr = sock.recv(5)
+            if len(hdr) < 5:
+                return None
+            rec_type, maj, min_v, rec_len = hdr[0], hdr[1], hdr[2], int.from_bytes(hdr[3:5], "big")
+            payload = sock.recv(min(rec_len, 512)) if rec_len > 0 else b""
+            if rec_type == 0x16 and (maj, min_v) == (3, 0):
+                # Handshake ServerHello with version 3.0 (SSLv3)
+                if len(payload) >= 6 and payload[0] == 0x02 and payload[4:6] == b"\x03\x00":
+                    return {
+                        "protocol": "SSLv3",
+                        "status": "enabled",
+                        "connected": True,
+                        "negotiated_version": "SSLv3",
+                        "cipher_name": "SSLv3-wire-probe",
+                        "error_type": None,
+                        "error_message": None,
+                    }
+                return {
+                    "protocol": "SSLv3",
+                    "status": "disabled",
+                    "connected": False,
+                    "negotiated_version": None,
+                    "error_type": "tls_protocol_rejected",
+                    "error_message": "Server negotiated non-SSLv3 handshake in response to SSLv3 ClientHello.",
+                }
+            if rec_type == 0x15:
+                alert_desc = payload[1] if len(payload) >= 2 else None
+                if alert_desc in (10, 40, 42, 47, 50, 70, 86):
+                    return {
+                        "protocol": "SSLv3",
+                        "status": "disabled",
+                        "connected": False,
+                        "negotiated_version": None,
+                        "error_type": "tls_protocol_rejected",
+                        "error_message": f"Server rejected raw SSLv3 ClientHello with TLS alert code {alert_desc}.",
+                    }
+            if rec_type == 0x16 and (maj, min_v) >= (3, 1):
+                return {
+                    "protocol": "SSLv3",
+                    "status": "disabled",
+                    "connected": False,
+                    "negotiated_version": None,
+                    "error_type": "tls_protocol_rejected",
+                    "error_message": "Server declined SSLv3 and responded with TLS >= 1.0.",
+                }
+    except ScopeBlockedError:
+        raise
+    except (OSError, TimeoutError):
+        return None
+    return None
+
+
+def _enumerate_offered_ciphers(
+    host: str,
+    port: int,
+    *,
+    proto_label: str,
+    tls_ver: ssl.TLSVersion,
+    timeout: float,
+    cafile: str | None = None,
+    negotiated_cipher: str | None = None,
+) -> list[str]:
+    """Enumerate cipher suites offered/accepted by the endpoint for TLSv1.2 / TLSv1.3 (Issue 6)."""
+    offered: list[str] = []
+    if negotiated_cipher:
+        offered.append(negotiated_cipher)
+    if proto_label != "TLSv1.2":
+        return offered
+
+    excluded: list[str] = []
+    for _ in range(24):
+        try:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            if cafile:
+                ctx.load_verify_locations(cafile=cafile)
+            ctx.minimum_version = tls_ver
+            ctx.maximum_version = tls_ver
+            spec = "ALL:" + ":".join(f"!{c}" for c in excluded) + ":@SECLEVEL=0" if excluded else "ALL:@SECLEVEL=0"
+            ctx.set_ciphers(spec)
+        except (ValueError, ssl.SSLError):
+            break
+        try:
+            with _open_authorized_connection(host, port, timeout=timeout) as sock:
+                with ctx.wrap_socket(sock, server_hostname=host) as tls_sock:
+                    c_info = tls_sock.cipher()
+                    cname = c_info[0] if c_info else None
+                    if not cname or cname in excluded:
+                        break
+                    excluded.append(cname)
+                    if cname not in offered:
+                        offered.append(cname)
+        except ScopeBlockedError:
+            raise
+        except (ssl.SSLError, OSError, TimeoutError):
+            break
+
+    # Explicit category probes for static RSA / CBC / 3DES in case ALL:@SECLEVEL=0 omits or orders differently
+    for category_spec in ("aRSA:!ECDHE:!DHE:@SECLEVEL=0", "AES+CBC:@SECLEVEL=0", "3DES:@SECLEVEL=0"):
+        try:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            ctx.minimum_version = tls_ver
+            ctx.maximum_version = tls_ver
+            ctx.set_ciphers(category_spec)
+        except (ValueError, ssl.SSLError):
+            continue
+        try:
+            with _open_authorized_connection(host, port, timeout=timeout) as sock:
+                with ctx.wrap_socket(sock, server_hostname=host) as tls_sock:
+                    c_info = tls_sock.cipher()
+                    cname = c_info[0] if c_info else None
+                    if cname and cname not in offered:
+                        offered.append(cname)
+        except ScopeBlockedError:
+            raise
+        except (ssl.SSLError, OSError, TimeoutError):
+            continue
+    return offered
+
+
 def _probe_legacy_tls_version(
     host: str,
     port: int,
@@ -234,6 +385,10 @@ def _probe_legacy_tls_version(
             warnings.simplefilter("ignore", DeprecationWarning)
             ver = getattr(ssl.TLSVersion, version_attr, None)
         if ver is None:
+            if proto_label == "SSLv3":
+                raw_res = _raw_probe_sslv3(host, port, timeout=timeout)
+                if raw_res is not None:
+                    return raw_res
             return {
                 "protocol": proto_label,
                 "status": "not_testable_here",
@@ -256,6 +411,10 @@ def _probe_legacy_tls_version(
         except ssl.SSLError:
             pass
     except (ValueError, NotImplementedError, ssl.SSLError) as exc:
+        if proto_label == "SSLv3":
+            raw_res = _raw_probe_sslv3(host, port, timeout=timeout)
+            if raw_res is not None:
+                return raw_res
         return {
             "protocol": proto_label,
             "status": "not_testable_here",
@@ -388,15 +547,22 @@ def _inspect_negotiated_cipher(
     proto_label: str,
     cipher_name: str | None,
     ts: str,
+    *,
+    is_offered_only: bool = False,
 ) -> dict[str, Any] | None:
-    """Detect weak, broken, CBC, SHA-1, or non-PFS cipher suites observed during TLS handshakes (H6)."""
+    """Detect weak, broken, CBC, SHA-1, or non-PFS cipher suites observed or offered during TLS handshakes (H6 + Issue 6)."""
     if not cipher_name:
         return None
     upper = cipher_name.upper()
+    verb = "also offers non-default" if is_offered_only else "negotiated"
     if any(tok in upper for tok in ("RC4", "DES", "3DES", "RC2", "NULL", "EXP", "ANON", "MD5")):
         return {
-            "finding_id": f"CRYPTO-TLS-CIPHER-{proto_label.replace('.', '').upper()}",
-            "title": f"Weak or broken TLS cipher suite negotiated ({cipher_name})",
+            "finding_id": f"CRYPTO-TLS-CIPHER-{proto_label.replace('.', '').upper()}" + (f"-OFFERED-{re.sub(r'[^A-Z0-9]+', '_', upper)}" if is_offered_only else ""),
+            "title": (
+                f"Weak or broken TLS cipher suite offered ({cipher_name})"
+                if is_offered_only
+                else f"Weak or broken TLS cipher suite negotiated ({cipher_name})"
+            ),
             "classification": "verified_vulnerability",
             "verification_status": "verified",
             "file": endpoint,
@@ -405,13 +571,13 @@ def _inspect_negotiated_cipher(
             "detected_implementation": f"{proto_label} ({cipher_name})",
             "algorithm": cipher_name,
             "why_it_matters": "Broken ciphers (RC4, 3DES, DES, NULL, EXPORT, MD5) enable plaintext recovery or downgrade attacks.",
-            "evidence": f"{endpoint} negotiated weak cipher suite {cipher_name} over {proto_label}.",
+            "evidence": f"{endpoint} {verb} weak cipher suite {cipher_name} over {proto_label}.",
             "severity": "critical" if ("NULL" in upper or "EXP" in upper or "ANON" in upper) else "high",
             "business_priority": "p0_immediate" if ("NULL" in upper or "EXP" in upper) else "p1_urgent",
             "quantum_exposure": "none",
             "confidence": "high",
             "remediation_complexity": "low",
-            "assessment_rationale": f"Verified via live/mocked TLS handshake negotiating {cipher_name} on {proto_label}.",
+            "assessment_rationale": f"Verified via live/mocked TLS handshake ({verb}) {cipher_name} on {proto_label}.",
             "cwe_ids": ["CWE-327"],
             "standards_references": ["RFC 9325", "RFC 7465"],
             "recommended_fix": "Disable RC4/3DES/DES/NULL/EXPORT suites and prefer ECDHE-AEAD or TLS 1.3 cipher suites.",
@@ -428,11 +594,16 @@ def _inspect_negotiated_cipher(
         "CBC" in upper
         or upper.endswith("-SHA")
         or upper.endswith("_SHA")
+        or ("AES" in upper and "SHA" in upper and "GCM" not in upper and "CCM" not in upper and "POLY1305" not in upper)
     )
     if (not is_tls13_suite) and (not has_pfs or is_cbc_or_sha1):
         return {
-            "finding_id": f"CRYPTO-TLS-CIPHER-{proto_label.replace('.', '').upper()}",
-            "title": f"Non-PFS, CBC, or SHA-1 TLS cipher suite negotiated ({cipher_name})",
+            "finding_id": f"CRYPTO-TLS-CIPHER-{proto_label.replace('.', '').upper()}" + (f"-OFFERED-{re.sub(r'[^A-Z0-9]+', '_', upper)}" if is_offered_only else ""),
+            "title": (
+                f"Non-PFS, CBC, or SHA-1 TLS cipher suite offered ({cipher_name})"
+                if is_offered_only
+                else f"Non-PFS, CBC, or SHA-1 TLS cipher suite negotiated ({cipher_name})"
+            ),
             "classification": "misconfiguration",
             "verification_status": "verified",
             "file": endpoint,
@@ -441,13 +612,13 @@ def _inspect_negotiated_cipher(
             "detected_implementation": f"{proto_label} ({cipher_name})",
             "algorithm": cipher_name,
             "why_it_matters": "Static RSA key exchange lacks forward secrecy, and CBC/SHA-1 TLS 1.2 suites carry padding-oracle and collision exposure (RFC 9325).",
-            "evidence": f"{endpoint} negotiated non-AEAD or non-PFS cipher suite {cipher_name} over {proto_label}.",
+            "evidence": f"{endpoint} {verb} non-AEAD or non-PFS cipher suite {cipher_name} over {proto_label}.",
             "severity": "medium",
             "business_priority": "p2_planned",
             "quantum_exposure": "high_hndl" if not has_pfs else "none",
             "confidence": "high",
             "remediation_complexity": "low",
-            "assessment_rationale": f"Verified via TLS handshake negotiating {cipher_name} on {proto_label}.",
+            "assessment_rationale": f"Verified via TLS handshake ({verb}) {cipher_name} on {proto_label}.",
             "cwe_ids": ["CWE-326"],
             "standards_references": ["RFC 9325", "RFC 8446"],
             "recommended_fix": "Restrict TLS 1.2 to ECDHE+AEAD suites (AES-GCM / ChaCha20-Poly1305) and prefer TLS 1.3.",
@@ -474,7 +645,7 @@ def check_tls_endpoint(
     ts = utc_now_iso()
     endpoint = f"{host}:{port}"
 
-    schema = scope_schema or load_json(REPO_ROOT / "schemas" / "scope.schema.json")
+    schema = scope_schema or load_json(SCHEMAS_DIR / "scope.schema.json")
     ex_hosts = list((scope_data or {}).get("exclusions", {}).get("hosts", [])) if isinstance(scope_data, dict) and isinstance((scope_data or {}).get("exclusions"), dict) else []
     need_dns_check = True if (ex_hosts and _has_cidr_exclusions(ex_hosts) and not _is_ip_literal(host)) else None
     scope_res = assess_scope_data(
@@ -686,9 +857,30 @@ def _execute_authorized_tls_probes(
                 }
             )
 
-    for proto_label, probe in (("TLSv1.3", p13_proto), ("TLSv1.2", p12_proto)):
-        if probe.get("connected") and probe.get("cipher_name"):
-            c_finding = _inspect_negotiated_cipher(endpoint, proto_label, str(probe["cipher_name"]), ts)
+    offered_ciphers_by_proto: dict[str, list[str]] = {}
+    for proto_label, tls_ver, probe in (
+        ("TLSv1.3", ssl.TLSVersion.TLSv1_3, p13_proto),
+        ("TLSv1.2", ssl.TLSVersion.TLSv1_2, p12_proto),
+    ):
+        if not probe.get("connected"):
+            continue
+        neg = probe.get("cipher_name")
+        if probe.get("_live_socket"):
+            offered_list = _enumerate_offered_ciphers(
+                host,
+                port,
+                proto_label=proto_label,
+                tls_ver=tls_ver,
+                timeout=timeout,
+                cafile=cafile,
+                negotiated_cipher=str(neg) if neg else None,
+            )
+        else:
+            offered_list = list(probe.get("offered_ciphers") or ([str(neg)] if neg else []))
+        offered_ciphers_by_proto[proto_label] = offered_list
+        for suite_name in offered_list:
+            is_extra = bool(neg and suite_name != str(neg))
+            c_finding = _inspect_negotiated_cipher(endpoint, proto_label, suite_name, ts, is_offered_only=is_extra)
             if c_finding is not None:
                 findings.append(c_finding)
 
@@ -790,7 +982,19 @@ def _execute_authorized_tls_probes(
             errors.append(msg)
 
     legacy_unresolved: list[str] = []
+    client_limitations: list[str] = []
     for lp_name, lp_info in legacy_probes.items():
+        if (
+            lp_name == "SSLv3"
+            and lp_info["status"] == "not_testable_here"
+            and (tls12_supported is True or tls13_supported is True)
+        ):
+            detail = lp_info.get("error_message") or lp_info["status"]
+            client_limitations.append(
+                f"SSLv3 cannot be initiated by local OpenSSL runtime ({detail}); not treated as server failure."
+            )
+            untested_checks.append(f"SSLv3 NOT TESTED (client limitation: {detail})")
+            continue
         if lp_info["status"] in ("handshake_failed", "not_tested", "not_testable_here"):
             legacy_unresolved.append(lp_name)
             detail = lp_info.get("error_message") or lp_info["status"]
@@ -891,6 +1095,8 @@ def _execute_authorized_tls_probes(
         "tls10_supported": True if legacy_probes["TLSv1.0"]["status"] == "enabled" else (False if legacy_probes["TLSv1.0"]["status"] == "disabled" else None),
         "tls11_supported": True if legacy_probes["TLSv1.1"]["status"] == "enabled" else (False if legacy_probes["TLSv1.1"]["status"] == "disabled" else None),
         "negotiated_protocol": negotiated or next((lp["negotiated_version"] for lp in legacy_probes.values() if lp.get("negotiated_version")), None),
+        "offered_cipher_suites": offered_ciphers_by_proto,
+        "client_limitations": client_limitations,
         "protocol_support": protocol_support,
         "cert_metadata": cert_meta,
         "capability_matrix": TLS_CAPABILITY_MATRIX,

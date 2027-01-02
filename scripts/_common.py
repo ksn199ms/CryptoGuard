@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,24 @@ except ImportError:  # pragma: no cover - exercised when PyYAML is absent
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CRYPTOGUARD_VERSION = "0.7.0"
+_ASSET_ROOT_ENV = os.environ.get("CRYPTOGUARD_ASSET_ROOT")
+_PKG_BASE = Path(_ASSET_ROOT_ENV).resolve() if _ASSET_ROOT_ENV else REPO_ROOT
+SCHEMAS_DIR = (
+    REPO_ROOT / "schemas"
+    if (REPO_ROOT / "schemas" / "scope.schema.json").is_file()
+    else (_PKG_BASE / "_bundled_schemas" if (_PKG_BASE / "_bundled_schemas" / "scope.schema.json").is_file() else REPO_ROOT / "schemas")
+)
+RULES_DIR = (
+    REPO_ROOT / "rules"
+    if (REPO_ROOT / "rules").is_dir()
+    else (_PKG_BASE / "_bundled_rules" if (_PKG_BASE / "_bundled_rules").is_dir() else REPO_ROOT / "rules")
+)
+TEMPLATES_DIR = (
+    REPO_ROOT / "templates"
+    if (REPO_ROOT / "templates").is_dir()
+    else (_PKG_BASE / "_bundled_templates" if (_PKG_BASE / "_bundled_templates").is_dir() else REPO_ROOT / "templates")
+)
+CRYPTOGUARD_VERSION = "0.8.0"
 
 
 def utc_now_iso() -> str:

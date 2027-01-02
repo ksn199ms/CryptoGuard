@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from _common import REPO_ROOT, load_json, load_yaml_or_json
+from _common import REPO_ROOT, RULES_DIR, SCHEMAS_DIR, load_json, load_yaml_or_json
 import scanner_rules
 
 
@@ -59,8 +59,8 @@ def check_rule_consistency(
     policy_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate built-in rules, Semgrep YAML rules, and shared rule-policy mappings."""
-    rdir = rules_dir or (REPO_ROOT / "rules")
-    ppath = policy_path or (REPO_ROOT / "schemas" / "rule-policy.json")
+    rdir = rules_dir or RULES_DIR
+    ppath = policy_path or (SCHEMAS_DIR / "rule-policy.json")
     builtin_list = builtin_rules if builtin_rules is not None else scanner_rules.build_rule_registry()
     errors: list[str] = []
 

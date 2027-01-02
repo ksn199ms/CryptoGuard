@@ -18,7 +18,7 @@ import re
 from typing import Any
 from urllib.parse import unquote
 
-from _common import CRYPTOGUARD_VERSION, REPO_ROOT, load_json, load_yaml_or_json, save_json, utc_now_iso, validate_against_schema
+from _common import CRYPTOGUARD_VERSION, REPO_ROOT, SCHEMAS_DIR, load_json, load_yaml_or_json, save_json, utc_now_iso, validate_against_schema
 from crypto_classifier import classify_algorithm
 from generate_cbom import sanitize_csv_cell
 from redact_sensitive_output import redact_object, redact_text
@@ -357,7 +357,7 @@ def build_report_data(
     inv_errors: list[str] = []
     inventory_valid = True
     if inventory is not None:
-        inv_schema = load_json(REPO_ROOT / "schemas" / "inventory.schema.json")
+        inv_schema = load_json(SCHEMAS_DIR / "inventory.schema.json")
         inv_errors = validate_inventory_data(inventory, inv_schema)
         if inv_errors:
             inventory_valid = False
@@ -366,7 +366,7 @@ def build_report_data(
     if permission_result is not None:
         perm_res = permission_result
     elif scope is not None:
-        scope_schema = load_json(REPO_ROOT / "schemas" / "scope.schema.json")
+        scope_schema = load_json(SCHEMAS_DIR / "scope.schema.json")
         perm_res = assess_scope_data(scope, scope_schema, require_network=bool(meta.get("require_network")))
     else:
         perm_res = {
@@ -458,7 +458,7 @@ def build_report_data(
         "cryptographic_inventory_summary": {
             "total_components": len(inventory.get("components", [])) if inventory else 0,
             "components": inventory.get("components", []) if inventory else [],
-            "cbom_validation_note": "Structured internal inventory; validate against official CycloneDX bom-1.6.schema.json before claiming full CycloneDX conformance.",
+            "cbom_validation_note": "Structured internal inventory; validate against official CycloneDX bom-1.7.schema.json before claiming full CycloneDX conformance.",
         },
         "security_findings": findings,
         "risk_prioritization": register,

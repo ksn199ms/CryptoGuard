@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
+import hmac as _hmac
 import ipaddress
+import json
+import os
 import re
 import socket
 import sys
@@ -17,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from _common import REPO_ROOT, load_json, load_yaml_or_json, parse_iso_datetime, validate_against_schema
+from _common import REPO_ROOT, SCHEMAS_DIR, load_json, load_yaml_or_json, parse_iso_datetime, validate_against_schema
 from redact_sensitive_output import safe_exception_message
 
 
@@ -45,6 +49,79 @@ _VALID_PROTOCOLS = {"tls", "https", "ssh", "quic", "smtps", "ldaps"}
 _HOSTNAME_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
+_PROHIBITED_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "instance-data",
+    "metadata.azure.com",
+})
+_PROHIBITED_METADATA_IPS = frozenset({
+    "169.254.169.254",
+    "169.254.170.2",
+    "100.100.100.200",
+    "fd00:ec2::254",
+    "fe80::a9fe:a9fe",
+})
+
+
+def _unwrap_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """Unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1 -> 127.0.0.1) so exclusions & checks cannot be bypassed (Issue 11)."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        return ip_obj.ipv4_mapped
+    return ip_obj
+
+
+def is_prohibited_network_destination(
+    host_or_ip: str,
+    *,
+    allow_link_local: bool = False,
+) -> tuple[bool, str | None]:
+    """Return (blocked, reason) if target is cloud metadata or prohibited link-local (Issue 11)."""
+    cleaned = host_or_ip.strip().strip("[]").split("%", 1)[0].rstrip(".").lower()
+    if not cleaned:
+        return True, "empty network destination"
+    if cleaned in _PROHIBITED_METADATA_HOSTS or cleaned.endswith(".metadata.google.internal"):
+        return True, f"cloud metadata hostname {cleaned!r} is blocked by default"
+    try:
+        ip_obj = _unwrap_ip(ipaddress.ip_address(cleaned))
+    except ValueError:
+        return False, None
+    canon = ip_obj.compressed.lower()
+    if canon in _PROHIBITED_METADATA_IPS:
+        return True, f"cloud metadata IP {canon!r} is blocked by default"
+    if not allow_link_local and ip_obj.is_link_local:
+        return True, f"prohibited link-local IP {canon!r} is blocked by default"
+    return False, None
+
+
+def _scope_canonical_signing_bytes(scope: dict[str, Any]) -> bytes:
+    """Serialize scope manifest deterministically excluding `authorization.signature`."""
+    payload: dict[str, Any] = {}
+    for k in sorted(scope):
+        if k == "authorization" and isinstance(scope[k], dict):
+            payload[k] = {ak: av for ak, av in scope[k].items() if ak != "signature"}
+        else:
+            payload[k] = scope[k]
+    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def sign_scope_manifest(scope: dict[str, Any], secret: str) -> str:
+    """Compute hex HMAC-SHA256 signature for an external/trusted scope manifest."""
+    if not secret:
+        raise ValueError("Signing secret must be non-empty.")
+    return _hmac.new(secret.encode("utf-8"), _scope_canonical_signing_bytes(scope), hashlib.sha256).hexdigest()
+
+
+def verify_scope_signature(scope: dict[str, Any], secret: str | None) -> bool:
+    """Verify HMAC-SHA256 `authorization.signature` in constant time."""
+    if not secret or not isinstance(scope.get("authorization"), dict):
+        return False
+    sig = scope["authorization"].get("signature")
+    if not isinstance(sig, str) or not sig.strip():
+        return False
+    expected = sign_scope_manifest(scope, secret)
+    return _hmac.compare_digest(sig.strip().lower(), expected.lower())
 def _is_placeholder(value: str) -> bool:
     lowered = value.strip().lower()
     if not lowered:
@@ -55,7 +132,7 @@ def _is_placeholder(value: str) -> bool:
 
 
 def _normalize_host(raw_host: str, *, allow_wildcard: bool = False) -> str:
-    """Normalize a hostname, IPv4, or IPv6 literal canonically; fail closed on malformed hosts."""
+    """Normalize a hostname, IPv4, or IPv6 literal canonically (unwrapping IPv4-mapped IPv6); fail closed on malformed hosts."""
     if not isinstance(raw_host, str):
         raise ValueError("Host must be a string.")
     host = raw_host.strip()
@@ -76,14 +153,14 @@ def _normalize_host(raw_host: str, *, allow_wildcard: bool = False) -> str:
     addr_candidate = host.split("%", 1)[0] if "%" in host else host
     if ":" in addr_candidate:
         try:
-            ip_obj = ipaddress.ip_address(addr_candidate)
+            ip_obj = _unwrap_ip(ipaddress.ip_address(addr_candidate))
             return ip_obj.compressed.lower()
         except ValueError as exc:
             raise ValueError(f"Invalid IPv6 host {raw_host!r}: {exc}") from exc
 
     # IPv4 check
     try:
-        ip_obj = ipaddress.ip_address(host)
+        ip_obj = _unwrap_ip(ipaddress.ip_address(host))
         return ip_obj.compressed.lower()
     except ValueError:
         pass
@@ -266,7 +343,7 @@ def resolve_host_ips(
             continue
         cand_clean = cand.split("%", 1)[0]
         try:
-            norm_ip = ipaddress.ip_address(cand_clean).compressed.lower()
+            norm_ip = _unwrap_ip(ipaddress.ip_address(cand_clean)).compressed.lower()
         except ValueError:
             continue
         if norm_ip not in seen:
@@ -292,12 +369,15 @@ def check_resolved_ips_against_exclusions(
 
 
 def _is_host_excluded(norm_host: str, eff_port: int | None, exclusion_entries: list[Any]) -> tuple[bool, str | None]:
-    """Check normalized exact, CIDR (IPv4/IPv6), port-specific, or narrow `*.domain` wildcard host exclusions (M1)."""
+    """Check normalized exact, CIDR (IPv4/IPv6 + IPv4-mapped IPv6), port-specific, or narrow `*.domain` wildcard host exclusions (M1 + Issue 11)."""
     host_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+    unwrapped_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
     try:
         host_ip = ipaddress.ip_address(norm_host)
+        unwrapped_ip = _unwrap_ip(host_ip)
     except ValueError:
         host_ip = None
+        unwrapped_ip = None
 
     for entry in exclusion_entries:
         raw_entry = str(entry).strip()
@@ -313,8 +393,9 @@ def _is_host_excluded(norm_host: str, eff_port: int | None, exclusion_entries: l
             net_obj, ex_port = cidr_res
             if ex_port is not None and eff_port != ex_port:
                 continue
-            if host_ip is not None and host_ip.version == net_obj.version and host_ip in net_obj:
-                return True, raw_entry
+            for cand_ip in (host_ip, unwrapped_ip):
+                if cand_ip is not None and cand_ip.version == net_obj.version and cand_ip in net_obj:
+                    return True, raw_entry
             continue
         try:
             ex_host, ex_port, _ = parse_target_spec(raw_entry, allow_wildcard=True)
@@ -328,7 +409,7 @@ def _is_host_excluded(norm_host: str, eff_port: int | None, exclusion_entries: l
             suffix = ex_host[1:]  # `.example.test`
             if norm_host.endswith(suffix) and norm_host != ex_host[2:]:
                 return True, raw_entry
-        elif norm_host == ex_host:
+        elif norm_host == ex_host or (unwrapped_ip is not None and unwrapped_ip.compressed.lower() == ex_host):
             return True, raw_entry
     return False, None
 
@@ -346,6 +427,10 @@ def assess_scope_data(
     resolved_ips: list[str] | None = None,
     resolve_dns: bool | None = None,
     dns_resolver: Callable[..., list[Any]] | None = None,
+    scope_path: Path | None = None,
+    target_workspace: Path | None = None,
+    trusted_ci_secret: str | None = None,
+    allow_link_local: bool = False,
 ) -> dict[str, Any]:
     """Evaluate a scope manifest and return structured status + policy errors.
 
@@ -384,6 +469,21 @@ def assess_scope_data(
             "scan_mode": None,
             "errors": errors or ["authorization and constraints must be objects."],
         }
+
+    # Prevent untrusted target-workspace YAML/JSON manifests from self-authorizing (Issue 11).
+    if scope_path is not None and target_workspace is not None:
+        try:
+            sp_res = scope_path.resolve()
+            ws_res = target_workspace.resolve()
+            in_workspace = (sp_res == ws_res) or (ws_res in sp_res.parents)
+        except OSError:
+            in_workspace = False
+        if in_workspace and not verify_scope_signature(scope, trusted_ci_secret or os.environ.get("CRYPTOGUARD_SCOPE_SECRET")):
+            errors.append(
+                "Authorization denied: scope manifest resides inside target workspace and cannot self-authorize without a verified out-of-band signature."
+            )
+            if status == "approved":
+                status = "rejected"
 
     if auth.get("approved") is not True:
         errors.append("Authorization denied: authorization.approved must be explicitly true.")
@@ -538,6 +638,12 @@ def assess_scope_data(
                     status = "rejected"
 
             ex_hosts = ex_hosts_top
+            blocked_net, blocked_reason = is_prohibited_network_destination(parsed_host, allow_link_local=allow_link_local)
+            if blocked_net:
+                errors.append(f"Target authorization denied: {blocked_reason}.")
+                if status == "approved":
+                    status = "rejected"
+
             has_cidr_ex = _has_cidr_exclusions(ex_hosts)
             if isinstance(ex_hosts, list) and ex_hosts:
                 excluded, matched_rule = _is_host_excluded(parsed_host, eff_port, ex_hosts)
@@ -548,22 +654,31 @@ def assess_scope_data(
                     if status == "approved":
                         status = "rejected"
 
-                # Enforce hostname-to-IP exclusion checking when CIDR rules exist or DNS verification is requested (Finding 5).
-                should_check_dns = (
-                    resolved_ips is not None
-                    or resolve_dns is True
-                    or (resolve_dns is None and has_cidr_ex and not _is_ip_literal(parsed_host))
-                )
-                if should_check_dns:
-                    try:
-                        ips_to_check = (
-                            [ipaddress.ip_address(str(ip).split("%", 1)[0]).compressed.lower() for ip in resolved_ips]
-                            if resolved_ips is not None
-                            else resolve_host_ips(parsed_host, eff_port, resolver=dns_resolver)
-                        )
-                        if not ips_to_check:
-                            raise ValueError(f"No resolved IPs available for {parsed_host!r}.")
-                        validated_resolved_ips = ips_to_check
+            # Enforce hostname-to-IP exclusion AND link-local/metadata checks when DNS verification is active (Finding 5 + Issue 11).
+            should_check_dns = (
+                resolved_ips is not None
+                or resolve_dns is True
+                or (resolve_dns is None and has_cidr_ex and not _is_ip_literal(parsed_host))
+            )
+            if should_check_dns:
+                try:
+                    ips_to_check = (
+                        [_unwrap_ip(ipaddress.ip_address(str(ip).split("%", 1)[0])).compressed.lower() for ip in resolved_ips]
+                        if resolved_ips is not None
+                        else resolve_host_ips(parsed_host, eff_port, resolver=dns_resolver)
+                    )
+                    if not ips_to_check:
+                        raise ValueError(f"No resolved IPs available for {parsed_host!r}.")
+                    validated_resolved_ips = ips_to_check
+                    for rip in ips_to_check:
+                        b_ip, b_msg = is_prohibited_network_destination(rip, allow_link_local=allow_link_local)
+                        if b_ip:
+                            errors.append(
+                                f"Target authorization denied: {target_host!r} resolved to prohibited address ({b_msg})."
+                            )
+                            if status == "approved":
+                                status = "rejected"
+                    if ex_hosts:
                         ip_excl, bad_ip, ip_rule = check_resolved_ips_against_exclusions(
                             parsed_host, eff_port, ips_to_check, ex_hosts
                         )
@@ -573,12 +688,12 @@ def assess_scope_data(
                             )
                             if status == "approved":
                                 status = "rejected"
-                    except ValueError as exc:
-                        errors.append(
-                            f"Target authorization denied: could not verify resolved IPs for {parsed_host!r} against exclusions ({exc})."
-                        )
-                        if status == "approved":
-                            status = "rejected"
+                except ValueError as exc:
+                    errors.append(
+                        f"Target authorization denied: could not verify resolved IPs for {parsed_host!r} ({exc})."
+                    )
+                    if status == "approved":
+                        status = "rejected"
 
             normalized_endpoints: list[tuple[str, Any, str]] = []
             for ep in endpoints if isinstance(endpoints, list) else []:
@@ -632,6 +747,14 @@ def assess_scope_data(
                 if excluded:
                     errors.append(
                         f"Declared endpoint {ep_host}:{ep_port} is excluded by exclusions.hosts ({matched_rule!r})."
+                    )
+                    if status == "approved":
+                        status = "rejected"
+                    continue
+                blocked_ep, blocked_ep_msg = is_prohibited_network_destination(ep_host, allow_link_local=allow_link_local)
+                if blocked_ep:
+                    errors.append(
+                        f"Declared endpoint {ep_host}:{ep_port} rejected: {blocked_ep_msg}."
                     )
                     if status == "approved":
                         status = "rejected"
@@ -696,7 +819,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--schema",
         type=Path,
-        default=REPO_ROOT / "schemas" / "scope.schema.json",
+        default=SCHEMAS_DIR / "scope.schema.json",
         help="Path to scope JSON schema.",
     )
     parser.add_argument("--require-network", action="store_true", help="Require active network scanning authorization.")

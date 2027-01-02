@@ -408,6 +408,24 @@ def extract_python_logical_statements_with_diagnostics(
                 )
             )
 
+    const_env: dict[str, Any] = {}
+
+    def _eval_python_const_value(node: ast.AST) -> tuple[bool, Any]:
+        if isinstance(node, ast.Constant) and isinstance(node.value, (bool, str, int)):
+            return True, node.value
+        if isinstance(node, ast.Name) and node.id in const_env:
+            return True, const_env[node.id]
+        if isinstance(node, ast.Dict):
+            resolved: dict[str, Any] = {}
+            for k_node, v_node in zip(node.keys, node.values):
+                if isinstance(k_node, ast.Constant) and isinstance(k_node.value, str):
+                    ok_v, val_v = _eval_python_const_value(v_node)
+                    if ok_v:
+                        resolved[k_node.value] = val_v
+            if resolved:
+                return True, resolved
+        return False, None
+
     def _inspect_expr_calls(
         expr: ast.AST,
         active_aliases: dict[str, str],
@@ -433,6 +451,31 @@ def extract_python_logical_statements_with_diagnostics(
                         rewritten, used_alias = _apply_alias_map(collapsed, active_aliases)
                         if start != end or used_alias:
                             _emit_stmt(start, end, rewritten, via_alias=used_alias, col_s=col_s, col_e=col_e)
+
+                # Constant/dict keyword propagation: requests.get(u, verify=VERIFY), **{"verify": False}, **opts, hashlib.new(ALGO) (Issue 7)
+                if start and end:
+                    canon_fn_all = _canonical_call_name(child, active_aliases)
+                    for kw in child.keywords:
+                        if kw.arg is None:
+                            ok_d, d_val = _eval_python_const_value(kw.value)
+                            if ok_d and isinstance(d_val, dict):
+                                if d_val.get("verify") is False:
+                                    _emit_stmt(start, end, f"{canon_fn_all or 'requests.get'}(verify=False)", via_alias=True, col_s=col_s, col_e=col_e)
+                                if d_val.get("verify_signature") is False:
+                                    _emit_stmt(start, end, "jwt.decode(tok, key, verify_signature=False)", via_alias=True, col_s=col_s, col_e=col_e)
+                        elif kw.arg in ("verify", "verify_signature", "algorithm"):
+                            if isinstance(kw.value, ast.Name) and kw.value.id in const_env:
+                                cval = const_env[kw.value.id]
+                                if kw.arg == "verify" and cval is False:
+                                    _emit_stmt(start, end, f"{canon_fn_all or 'requests.get'}(verify=False)", via_alias=True, col_s=col_s, col_e=col_e)
+                                elif kw.arg == "verify_signature" and cval is False:
+                                    _emit_stmt(start, end, "jwt.decode(tok, key, verify_signature=False)", via_alias=True, col_s=col_s, col_e=col_e)
+                                elif kw.arg == "algorithm" and isinstance(cval, str):
+                                    _emit_stmt(start, end, f"{canon_fn_all}(algorithm={cval!r})", via_alias=True, col_s=col_s, col_e=col_e)
+                    if canon_fn_all == "hashlib.new" and child.args:
+                        ok_s, s_val = _eval_python_const_value(child.args[0])
+                        if ok_s and isinstance(s_val, str) and not isinstance(child.args[0], ast.Constant):
+                            _emit_stmt(start, end, f"hashlib.new({s_val!r})", via_alias=True, col_s=col_s, col_e=col_e)
 
                 # Zero-nonce generated via variable length expression: `bytes(n)`, `bytearray(n)` where n resolves to 12/16
                 if isinstance(child.func, ast.Name) and child.func.id in ("bytes", "bytearray") and len(child.args) == 1:
@@ -512,7 +555,9 @@ def extract_python_logical_statements_with_diagnostics(
                 func_key_env = {k: v for k, v in key_env.items() if k not in shadowed}
                 func_int_env = {k: v for k, v in int_env.items() if k not in shadowed}
                 func_helpers = {k: v for k, v in suite_helpers.items() if k not in shadowed}
+                saved_consts = {k: const_env.pop(k) for k in list(const_env) if k in shadowed}
                 _analyze_stmts(st.body, next_aliases, func_key_env, func_int_env, func_helpers)
+                const_env.update(saved_consts)
                 continue
 
             if isinstance(st, ast.ClassDef):
@@ -624,6 +669,7 @@ def extract_python_logical_statements_with_diagnostics(
 
                 val_state = _eval_python_key_state(st.value, key_env, suite_helpers)
                 int_val = _eval_python_int_expr(st.value, int_env)
+                ok_c, const_val = _eval_python_const_value(st.value)
                 for tgt in st.targets:
                     if isinstance(tgt, ast.Name):
                         if val_state is not None:
@@ -634,6 +680,10 @@ def extract_python_logical_statements_with_diagnostics(
                             int_env[tgt.id] = int_val
                         else:
                             int_env.pop(tgt.id, None)
+                        if ok_c:
+                            const_env[tgt.id] = const_val
+                        else:
+                            const_env.pop(tgt.id, None)
                 continue
 
             if isinstance(st, ast.AnnAssign):
@@ -1389,9 +1439,11 @@ def _extract_non_python_tainted_key_calls(
         elif non_null:
             helpers[fn_name] = ("maybe", non_null[0][1] if len({s[1] for s in non_null}) == 1 else None)
 
-    # 2. Scope stack & brace tracking
+    # 2. Scope stack & brace tracking (keys, ints, string/bool constants for Issue 7)
     scopes: list[dict[str, tuple[str, int | None] | None]] = [{}]
     int_scopes: list[dict[str, int]] = [{}]
+    str_scopes: list[dict[str, str | None]] = [{}]
+    bool_scopes: list[dict[str, bool | None]] = [{}]
     frame_kinds: list[str] = ["module"]  # module | function | branch | loop | block
     pending_frame_kind: str | None = None
     pending_params: set[str] = set()
@@ -1407,6 +1459,25 @@ def _extract_non_python_tainted_key_calls(
             if name in frame:
                 return frame[name]
         return None
+
+    def _lookup_str(name: str) -> str | None:
+        for frame in reversed(str_scopes):
+            if name in frame:
+                return frame[name]
+        return None
+
+    def _lookup_bool(name: str) -> bool | None:
+        for frame in reversed(bool_scopes):
+            if name in frame:
+                return frame[name]
+        return None
+
+    str_call_sinks = (
+        (re.compile(r"(?i)\b((?:crypto\.)?createHash)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)"), lambda fn, val: f"crypto.createHash('{val}')"),
+        (re.compile(r"(?i)\b((?:crypto\.)?createCipher(?:iv)?)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,"), lambda fn, val: f"crypto.createCipheriv('{val}', k, iv)"),
+        (re.compile(r"\b(Cipher\.getInstance)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)"), lambda fn, val: f'Cipher.getInstance("{val}")'),
+        (re.compile(r"\b(MessageDigest\.getInstance)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)"), lambda fn, val: f'MessageDigest.getInstance("{val}")'),
+    )
 
     def _set_var(name: str, state: tuple[str, int | None] | None, *, is_decl: bool) -> None:
         # If declared explicitly with const/let/var/type, bind cleanly in innermost scope
@@ -1488,6 +1559,8 @@ def _extract_non_python_tainted_key_calls(
         for _ in range(min(leading_closes, len(scopes) - 1)):
             scopes.pop()
             int_scopes.pop()
+            str_scopes.pop()
+            bool_scopes.pop()
             frame_kinds.pop()
         closes = max(0, closes - leading_closes)
 
@@ -1512,11 +1585,17 @@ def _extract_non_python_tainted_key_calls(
             for op_i in range(opens):
                 fk = pending_frame_kind if (op_i == 0 and pending_frame_kind) else "block"
                 new_scope: dict[str, tuple[str, int | None] | None] = {}
+                new_str_scope: dict[str, str | None] = {}
+                new_bool_scope: dict[str, bool | None] = {}
                 if op_i == 0 and pending_params:
                     for pn in pending_params:
                         new_scope[pn] = None  # Explicit parameter shadowing
+                        new_str_scope[pn] = None
+                        new_bool_scope[pn] = None
                 scopes.append(new_scope)
                 int_scopes.append({})
+                str_scopes.append(new_str_scope)
+                bool_scopes.append(new_bool_scope)
                 frame_kinds.append(fk)
             pending_frame_kind = None
             pending_params = set()
@@ -1614,6 +1693,31 @@ def _extract_non_python_tainted_key_calls(
                             elif vname in int_scopes[-1]:
                                 int_scopes[-1].pop(vname, None)
 
+                        m_str_rhs = re.match(r"""^(['"`])([^'"`\r\n]{1,120})\1$""", rhs)
+                        if m_str_rhs:
+                            for idx_l, vname in enumerate(lhs_names):
+                                str_scopes[-1][vname] = m_str_rhs.group(2)
+                        elif re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", rhs):
+                            r_str = _lookup_str(rhs)
+                            for vname in lhs_names:
+                                if r_str is not None:
+                                    str_scopes[-1][vname] = r_str
+                                else:
+                                    str_scopes[-1].pop(vname, None)
+                        else:
+                            for vname in lhs_names:
+                                str_scopes[-1].pop(vname, None)
+
+                        if rhs in ("false", "False"):
+                            for vname in lhs_names:
+                                bool_scopes[-1][vname] = False
+                        elif rhs in ("true", "True"):
+                            for vname in lhs_names:
+                                bool_scopes[-1][vname] = True
+                        else:
+                            for vname in lhs_names:
+                                bool_scopes[-1].pop(vname, None)
+
         # Variable-length zero-buffer allocation for IV/nonce (`const len = 12; const iv = Buffer.alloc(len, 0)`)
         for nm in var_alloc_nonce_re.finditer(rewritten):
             api_head, len_var = nm.group(1), nm.group(2)
@@ -1645,9 +1749,22 @@ def _extract_non_python_tainted_key_calls(
             elif lit_len is None or lit_len >= 4:
                 _emit_hit(idx + 1, len(line_str), f"{fn_name}(CRYPTOGUARD_LITERAL_KEY)", conf_ov)
 
+        # Inspect string/bool variable propagation sinks (Issue 7: createHash(algo), Cipher.getInstance(T), rejectUnauthorized)
+        for sp_pat, formatter in str_call_sinks:
+            for sp_m in sp_pat.finditer(rewritten):
+                fn_tok, var_tok = sp_m.group(1), sp_m.group(2)
+                s_val = _lookup_str(var_tok)
+                if s_val is not None:
+                    _emit_hit(idx + 1, len(line_str), formatter(fn_tok, s_val), None)
+        rej_m = re.search(r"\brejectUnauthorized\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*)", rewritten)
+        if rej_m and _lookup_bool(rej_m.group(1)) is False:
+            _emit_hit(idx + 1, len(line_str), "rejectUnauthorized: false", None)
+
         for _ in range(min(closes, len(scopes) - 1)):
             scopes.pop()
             int_scopes.pop()
+            str_scopes.pop()
+            bool_scopes.pop()
             frame_kinds.pop()
 
     return hits
